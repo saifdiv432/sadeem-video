@@ -58,6 +58,7 @@ jobs:
 
       - name: Determine package version and build .rpm
         id: build_rpm
+        shell: bash
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             PKG_VER="${GITHUB_REF#refs/tags/v}"
@@ -66,11 +67,12 @@ jobs:
           fi
           echo "version=${PKG_VER}" >> "$GITHUB_OUTPUT"
 
+          git config --global --add safe.directory "$PWD"
           mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-          git archive --format=tar.gz --prefix="sadeem-video-${PKG_VER}/" HEAD \
+          git -c "safe.directory=$PWD" archive --format=tar.gz --prefix="sadeem-video-${PKG_VER}/" HEAD \
             -o "$HOME/rpmbuild/SOURCES/sadeem-video-${PKG_VER}.tar.gz"
 
-          rpmbuild -bb sadeem-video.spec --define "pkg_version ${PKG_VER}"
+          rpmbuild --define "_topdir $HOME/rpmbuild" -bb sadeem-video.spec --define "pkg_version ${PKG_VER}"
 
           RPM_PATH="$HOME/rpmbuild/RPMS/noarch/sadeem-video-${PKG_VER}-1.noarch.rpm"
           test -f "${RPM_PATH}"
