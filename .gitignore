@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+*$py.class
+rpmbuild/
+*.rpm
+*.tar.gz
