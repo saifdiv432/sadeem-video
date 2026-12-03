@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -959,6 +960,98 @@ class TestSadeemVideo(unittest.TestCase):
                 win.destroy()
         finally:
             Gtk.Widget.set_default_direction(orig_dir)
+
+
+    def test_wave4_preexec_subtitles_atomic_state_mpv_cleanup_seek_and_eof(self):
+        import json
+        import thumbnails
+
+        # 1. Absence of preexec_fn in ThumbnailExtractor._run_ffmpeg
+        vid = os.path.join(self.tmp_dir.name, "w4_vid.mp4")
+        sub = os.path.join(self.tmp_dir.name, "w4_sub.srt")
+        with open(vid, "wb") as fp:
+            fp.write(b"fakevid")
+        with open(sub, "w", encoding="utf-8") as fp:
+            fp.write("1\n00:00:00,000 --> 00:00:01,000\nHi\n")
+
+        ext = thumbnails.ThumbnailExtractor(ffmpeg_bin="/usr/bin/ffmpeg")
+        ext._current_video = vid
+        ext._request_seq = 1
+        fake_proc = mock.Mock()
+        fake_proc.poll.return_value = 0
+        fake_proc.communicate.return_value = (b"\x89PNG\r\n\x1a\n" + b"0" * 32, b"")
+        fake_proc.returncode = 0
+        with mock.patch("thumbnails.subprocess.Popen", return_value=fake_proc) as mock_popen:
+            ext._run_ffmpeg(1, vid, 2.0, lambda *_: None)
+            mock_popen.assert_called_once()
+            self.assertNotIn("preexec_fn", mock_popen.call_args.kwargs)
+        ext.shutdown()
+
+        # 2. Reject subtitles as video when no active video & in PlaylistManager.add_files
+        pm = playlist.PlaylistManager()
+        self.assertEqual(pm.add_files([sub]), 0)
+        self.assertEqual(pm.items, [])
+
+        fake = _FakeMpvLib()
+        eng = mpv_engine.MpvEngine(libmpv=fake)
+        store = playlist.StateStore(state_path=os.path.join(self.tmp_dir.name, "w4_state.json"))
+        app = video_app.SadeemVideoApp()
+        app.set_application_id("org.sadeem.Video.TestWave4")
+        app.set_flags(Gio.ApplicationFlags.NON_UNIQUE | Gio.ApplicationFlags.HANDLES_OPEN)
+        app.register(None)
+        win = video_app.SadeemVideoWindow(app=app, engine=eng, state_store=store)
+        try:
+            win.open_paths([sub])
+            self.assertIsNone(win.playlist_mgr.current_path)
+            self.assertEqual(win.playlist_mgr.items, [])
+            self.assertTrue(win.welcome_box.get_visible())
+
+            # 3. Atomic StateStore.save(): uses os.replace, cleans tmp on failure
+            store.set_position(vid, 12.0, 60.0)
+            with mock.patch("playlist.os.replace", wraps=os.replace) as spy_replace:
+                store.save()
+                spy_replace.assert_called_once()
+            with open(store.state_path, "r", encoding="utf-8") as fp:
+                loaded = json.load(fp)
+            self.assertIn(os.path.abspath(vid), loaded["positions"])
+
+            with mock.patch("playlist.json.dump", side_effect=OSError("io fail")):
+                store.save()
+            leftover = [fn for fn in os.listdir(self.tmp_dir.name) if fn.startswith(".state-")]
+            self.assertEqual(leftover, [])
+
+            # 4. MpvEngine.initialize() destroys mpv handle on option/init failure
+            bad_fake = _FakeMpvLib()
+            bad_fake.mpv_set_option_string = mock.Mock(return_value=-1)
+            bad_fake.mpv_terminate_destroy = mock.Mock()
+            bad_eng = mpv_engine.MpvEngine(libmpv=bad_fake)
+            with self.assertRaises(mpv_engine.MpvError):
+                bad_eng.initialize()
+            bad_fake.mpv_terminate_destroy.assert_called_once()
+            self.assertIsNone(bad_eng._ctx)
+
+            # 5. Seek clamping + _seeking_from_ui guard stays active after seek_absolute
+            win.play_path(vid)
+            win._start_playback(vid)
+            fake.props_double["duration"] = 100.0
+            fake.async_commands.clear()
+            win._on_seek_change_value(win.seek_scale, Gtk.ScrollType.JUMP, 250.0)
+            self.assertTrue(win._seeking_from_ui)
+            self.assertIn((0, ["seek", "100.000", "absolute"]), fake.async_commands)
+            win._on_seek_change_value(win.seek_scale, Gtk.ScrollType.JUMP, -10.0)
+            self.assertIn((0, ["seek", "0.000", "absolute"]), fake.async_commands)
+
+            # 6. Restart from 0.0 on EOF (keep-open=yes / eof-reached)
+            fake.async_commands.clear()
+            fake.props_bool["eof-reached"] = 1
+            fake.props_bool["pause"] = 1
+            win.toggle_play_pause()
+            self.assertIn((0, ["seek", "0.000", "absolute"]), fake.async_commands)
+            self.assertEqual(fake.props_bool["pause"], 0)
+            self.assertFalse(win._at_eof)
+        finally:
+            win.shutdown()
+            win.destroy()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 Name:           sadeem-video
-Version:        %{?pkg_version}%{!?pkg_version:1.0.0}
+Version:        %{?pkg_version}%{!?pkg_version:1.0.1}
 Release:        1
 Summary:        Sadeem Video — GTK4 + Libadwaita Cinema Video Player powered by libmpv
 License:        GPL-3.0-or-later
@@ -46,5 +46,8 @@ install -m 0644 usr/share/sadeem-video/*.py %{buildroot}%{_datadir}/sadeem-video
 %{_datadir}/sadeem-video/
 
 %changelog
+* Thu Dec 03 2026 Sadeem OS <saifdiv432@users.noreply.github.com> - 1.0.1-1
+- Wave 4 fixes: remove preexec_fn for posix_spawn, subtitle open guard, seek guard & clamping, atomic StateStore, mpv handle cleanup on init error, and restart from 0.0 at EOF
+
 * Sun Nov 29 2026 Sadeem OS <saifdiv432@users.noreply.github.com> - 1.0.0-1
 - Initial standalone RPM release (v1.0.0) split from Sadeem OS

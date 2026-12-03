@@ -426,26 +426,34 @@ class MpvEngine:
             raise MpvUnavailableError("mpv_create() returned NULL (check LC_NUMERIC=C and libmpv).")
         self._ctx = ctx
 
-        opts = dict(self.DEFAULT_OPTIONS)
-        if extra_options:
-            opts.update(extra_options)
+        try:
+            opts = dict(self.DEFAULT_OPTIONS)
+            if extra_options:
+                opts.update(extra_options)
 
-        for key, val in opts.items():
-            rc = lib.mpv_set_option_string(
-                self._ctx,
-                str(key).encode("utf-8"),
-                str(val).encode("utf-8"),
-            )
+            for key, val in opts.items():
+                rc = lib.mpv_set_option_string(
+                    self._ctx,
+                    str(key).encode("utf-8"),
+                    str(val).encode("utf-8"),
+                )
+                if rc < 0:
+                    # Non-fatal warning-safe behavior for optional mpv flags; fail only for core ones
+                    if key in ("vo", "keep-open"):
+                        self._check_err(rc, f"mpv_set_option_string({key})")
+
+            rc = lib.mpv_initialize(self._ctx)
             if rc < 0:
-                # Non-fatal warning-safe behavior for optional mpv flags; fail only for core ones
-                if key in ("vo", "keep-open"):
-                    self._check_err(rc, f"mpv_set_option_string({key})")
-
-        rc = lib.mpv_initialize(self._ctx)
-        if rc < 0:
-            lib.mpv_terminate_destroy(self._ctx)
-            self._ctx = None
-            self._check_err(rc, "mpv_initialize")
+                self._check_err(rc, "mpv_initialize")
+        except Exception:
+            if self._ctx:
+                try:
+                    lib.mpv_terminate_destroy(self._ctx)
+                except Exception:
+                    pass
+                self._ctx = None
+            self._alive = False
+            raise
 
         self._alive = True
 
@@ -744,6 +752,9 @@ class MpvEngine:
 
     def is_paused(self) -> bool:
         return self.get_property_bool("pause", False)
+
+    def is_eof_reached(self) -> bool:
+        return self.get_property_bool("eof-reached", False)
 
     def toggle_pause(self) -> bool:
         now_paused = not self.is_paused()

@@ -8,6 +8,7 @@ playback state (~/.config/sadeem-video/state.json) for Sadeem Video.
 import json
 import os
 import re
+import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -121,6 +122,8 @@ class PlaylistManager:
             if not p:
                 continue
             abs_p = os.path.abspath(p)
+            if is_subtitle_file(abs_p):
+                continue
             if abs_p not in existing and os.path.isfile(abs_p):
                 existing.add(abs_p)
                 if first_new_idx < 0:
@@ -249,8 +252,9 @@ class StateStore:
             pass
 
     def save(self) -> None:
+        tmp_path: Optional[str] = None
         try:
-            parent = os.path.dirname(self.state_path)
+            parent = os.path.dirname(os.path.abspath(self.state_path))
             if parent:
                 os.makedirs(parent, exist_ok=True)
             # Keep newest MAX_POSITIONS entries
@@ -266,10 +270,28 @@ class StateStore:
             if isinstance(recent, list):
                 recent.sort(key=lambda it: float(it.get("last_watched", 0.0)), reverse=True)
                 self.data["recent_files"] = recent[: self.MAX_RECENT_FILES]
-            with open(self.state_path, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, ensure_ascii=False, indent=2)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=parent or ".",
+                prefix=".state-",
+                suffix=".tmp",
+                delete=False,
+            ) as tf:
+                tmp_path = tf.name
+                json.dump(self.data, tf, ensure_ascii=False, indent=2)
+                tf.flush()
+                os.fsync(tf.fileno())
+            os.replace(tmp_path, self.state_path)
+            tmp_path = None
         except Exception:
             pass
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     def record_recent(self, file_path: str, pos: float = 0.0, duration: float = 0.0) -> None:
         if not file_path:

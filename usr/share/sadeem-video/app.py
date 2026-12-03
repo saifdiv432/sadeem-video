@@ -117,7 +117,9 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         self._osd_hide_id: int = 0
         self._resume_timer_id: int = 0
         self._click_timer_id: int = 0
+        self._seek_guard_id: int = 0
         self._seeking_from_ui: bool = False
+        self._at_eof: bool = False
         self._updating_ui: bool = False
         self._is_fullscreen: bool = False
         self._is_mini_mode: bool = False
@@ -788,6 +790,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
     def _handle_mpv_event(self, ev: dict) -> None:
         ev_id = ev.get("event_id")
         if ev_id == mpv_engine.MPV_EVENT_FILE_LOADED:
+            self._at_eof = False
             self._refresh_playlist_ui()
             if self.engine.is_initialized:
                 dur = self.engine.get_duration()
@@ -817,6 +820,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
                 elif self.playlist_mgr.has_next(wrap=False):
                     self.play_next(wrap=False)
                 else:
+                    self._at_eof = True
                     self._sync_play_pause_state(True, trigger_hud=True)
             elif reason == mpv_engine.MPV_END_FILE_REASON_ERROR:
                 self._show_osd(t("err_open_file"))
@@ -835,6 +839,9 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         dur = self.engine.get_duration()
         pos = self.engine.get_time_pos()
         paused = self.engine.is_paused()
+        eof_reached = bool(getattr(self.engine, "is_eof_reached", lambda: False)())
+        if eof_reached:
+            self._at_eof = True
 
         self._updating_ui = True
         try:
@@ -844,7 +851,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
                 self.seek_adj.set_upper(dur)
             if not self._seeking_from_ui:
                 self.seek_adj.set_value(min(max(0.0, pos), max(1.0, dur)))
-            self._sync_play_pause_state(paused, trigger_hud=False)
+            self._sync_play_pause_state(paused or eof_reached, trigger_hud=False)
         finally:
             self._updating_ui = False
 
@@ -903,8 +910,9 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
                 urls.append(p.strip())
                 continue
             abs_p = os.path.abspath(p)
-            if playlist.is_subtitle_file(abs_p) and self.playlist_mgr.current_path:
-                sub_paths.append(abs_p)
+            if playlist.is_subtitle_file(abs_p):
+                if os.path.isfile(abs_p):
+                    sub_paths.append(abs_p)
             elif os.path.isfile(abs_p):
                 video_paths.append(abs_p)
 
@@ -922,10 +930,11 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         elif urls:
             self.open_url(urls[0])
 
-        for sp in sub_paths:
-            if self.engine.is_initialized:
-                self.engine.add_subtitle(sp)
-                self._show_osd(t("sub_added"))
+        if self.playlist_mgr.current_path and sub_paths:
+            for sp in sub_paths:
+                if self.engine.is_initialized:
+                    self.engine.add_subtitle(sp)
+                    self._show_osd(t("sub_added"))
 
     def play_path(self, path: str) -> None:
         if playlist.is_network_url(path):
@@ -935,6 +944,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
             self._show_osd(t("err_open_file"))
             return
         self.dismiss_resume_banner()
+        self._at_eof = False
         self.thumb_popover.popdown()
         self.thumb_picture.set_visible(False)
         self.thumb_extractor.set_video(path)
@@ -970,6 +980,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
             return False
 
         self.dismiss_resume_banner()
+        self._at_eof = False
         self.thumb_popover.popdown()
         self.thumb_picture.set_visible(False)
         self.thumb_extractor.set_video(None)
@@ -1000,6 +1011,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
 
     def stop_playback(self) -> None:
         self.dismiss_resume_banner()
+        self._at_eof = False
         self.thumb_popover.popdown()
         self.thumb_picture.set_visible(False)
         self.thumb_extractor.set_video(None)
@@ -1035,6 +1047,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
             self._show_resume_banner(immediate_pos, is_auto_restart=True)
         else:
             self.dismiss_resume_banner()
+        self._at_eof = False
 
     def _show_resume_banner(self, pos_seconds: float, is_auto_restart: bool = False) -> None:
         self._pending_resume_seek = 0.0 if is_auto_restart else float(pos_seconds)
@@ -1061,6 +1074,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
     def _on_resume_action_clicked(self, _btn) -> None:
         target = self._pending_resume_seek
         self.dismiss_resume_banner()
+        self._at_eof = False
         if self.engine.is_initialized:
             self.engine.seek_absolute(target)
 
@@ -1134,6 +1148,14 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
     def toggle_play_pause(self) -> None:
         if not self.engine.is_initialized or not self.playlist_mgr.current_path:
             return
+        at_eof = self._at_eof or bool(getattr(self.engine, "is_eof_reached", lambda: False)())
+        if at_eof:
+            self._at_eof = False
+            self.engine.seek_absolute(0.0)
+            self.engine.set_paused(False)
+            self._sync_play_pause_state(False, trigger_hud=True)
+            self._show_osd(t("play"))
+            return
         paused = self.engine.toggle_pause()
         self._sync_play_pause_state(paused, trigger_hud=True)
         self._show_osd(t("pause") if paused else t("play"))
@@ -1141,6 +1163,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
     def seek_relative(self, delta: float) -> None:
         if not self.engine.is_initialized or not self.playlist_mgr.current_path:
             return
+        self._at_eof = False
         self.engine.seek(delta)
         sec_abs = int(abs(delta))
         self._show_osd(t("osd_seek_fwd", s=sec_abs) if delta >= 0 else t("osd_seek_back", s=sec_abs))
@@ -1149,6 +1172,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
     def skip_intro(self, seconds: float = 85.0) -> None:
         if not self.engine.is_initialized or not self.playlist_mgr.current_path:
             return
+        self._at_eof = False
         self.engine.seek(seconds)
         self._show_osd(t("osd_skip_intro") if seconds >= 0 else t("osd_seek_back", s=int(abs(seconds))))
         self._reveal_hud(auto_hide=True)
@@ -1615,16 +1639,28 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
     # -----------------------------------------------------------------------
     # UI Signal Callbacks & File Dialogs
     # -----------------------------------------------------------------------
+    def _clear_seeking_guard(self) -> bool:
+        self._seek_guard_id = 0
+        self._seeking_from_ui = False
+        return False
+
     def _on_seek_change_value(self, _scale, _scroll_type, value: float) -> bool:
         if self._updating_ui or not self.engine.is_initialized:
             return False
         self.dismiss_resume_banner()
+        self._at_eof = False
+        dur = max(0.0, float(self.engine.get_duration() or self.seek_adj.get_upper() or 0.0))
+        clamped = max(0.0, min(float(value), dur)) if dur > 0.0 else max(0.0, float(value))
         self._seeking_from_ui = True
-        try:
-            self.engine.seek_absolute(value)
-            self.time_pos_label.set_text(format_time(value))
-        finally:
-            self._seeking_from_ui = False
+        if self._seek_guard_id:
+            try:
+                GLib.source_remove(self._seek_guard_id)
+            except Exception:
+                pass
+            self._seek_guard_id = 0
+        self.engine.seek_absolute(clamped)
+        self.time_pos_label.set_text(format_time(clamped))
+        self._seek_guard_id = GLib.timeout_add(180, self._clear_seeking_guard)
         self._reveal_hud(auto_hide=True)
         return False
 
@@ -1688,58 +1724,10 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
             launch_video_editor(self.playlist_mgr.current_path)
 
     def prompt_open_file(self, add_to_playlist: bool = False) -> None:
-        flt = Gtk.FileFilter()
-        flt.set_name(t("filter_videos"))
-        for ext in sorted(playlist.VIDEO_EXTENSIONS):
-            flt.add_suffix(ext.lstrip("."))
-
-        if hasattr(Gtk, "FileDialog"):
-            dlg = Gtk.FileDialog(title=t("add_files") if add_to_playlist else t("open_file"))
-            filters = Gio.ListStore.new(Gtk.FileFilter)
-            filters.append(flt)
-            dlg.set_filters(filters)
-
-            def _on_done(d, res):
-                try:
-                    files = d.open_multiple_finish(res)
-                except Exception:
-                    return
-                paths = [files.get_item(i).get_path() for i in range(files.get_n_items())]
-                paths = [p for p in paths if p]
-                if not paths:
-                    return
-                if add_to_playlist and self.playlist_mgr.current_path:
-                    self.playlist_mgr.add_files(paths)
-                    self._refresh_playlist_ui()
-                else:
-                    self.open_paths(paths)
-
-            dlg.open_multiple(self, None, _on_done)
+        popovers.prompt_open_file(self, add_to_playlist=add_to_playlist)
 
     def _on_load_sub_clicked(self, _btn) -> None:
-        self.tracks_popover.popdown()
-        flt = Gtk.FileFilter()
-        flt.set_name(t("filter_subtitles"))
-        for ext in sorted(playlist.SUBTITLE_EXTENSIONS):
-            flt.add_suffix(ext.lstrip("."))
-
-        if hasattr(Gtk, "FileDialog"):
-            dlg = Gtk.FileDialog(title=t("load_subtitle"))
-            filters = Gio.ListStore.new(Gtk.FileFilter)
-            filters.append(flt)
-            dlg.set_filters(filters)
-
-            def _on_done(d, res):
-                try:
-                    f = d.open_finish(res)
-                except Exception:
-                    return
-                path = f.get_path() if f else None
-                if path and self.engine.is_initialized:
-                    self.engine.add_subtitle(path)
-                    self._show_osd(t("sub_added"))
-
-            dlg.open(self, None, _on_done)
+        popovers.prompt_load_subtitle(self)
 
     def prompt_open_url(self):
         return popovers.prompt_open_url(self)
@@ -1886,7 +1874,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
 
-        for attr in ("_poll_id", "_hide_hud_id", "_osd_hide_id", "_resume_timer_id", "_click_timer_id"):
+        for attr in ("_poll_id", "_hide_hud_id", "_osd_hide_id", "_resume_timer_id", "_click_timer_id", "_seek_guard_id"):
             sid = getattr(self, attr, 0)
             if sid:
                 try:

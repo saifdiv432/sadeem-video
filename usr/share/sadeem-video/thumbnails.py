@@ -68,6 +68,7 @@ class ThumbnailExtractor:
         dispatcher: Optional[Callable[[Callable[[], Any]], Any]] = None,
     ) -> None:
         self._ffmpeg_bin = ffmpeg_bin if ffmpeg_bin is not None else shutil.which("ffmpeg")
+        self._nice_bin = shutil.which("nice")
         self._cache_size = max(1, int(cache_size))
         self._debounce_s = max(0.0, float(debounce_ms) / 1000.0)
         self._thumb_width = max(64, int(thumb_width))
@@ -216,13 +217,6 @@ class ThumbnailExtractor:
         )
         t.start()
 
-    @staticmethod
-    def _lower_priority() -> None:
-        try:
-            os.nice(10)
-        except Exception:
-            pass
-
     def _run_ffmpeg(
         self,
         seq: int,
@@ -249,15 +243,17 @@ class ThumbnailExtractor:
             "png",
             "pipe:1",
         ]
+        if self._nice_bin:
+            cmd = [self._nice_bin, "-n", "15"] + cmd
         png_bytes: Optional[bytes] = None
         proc: Optional[subprocess.Popen] = None
         try:
+            # Avoid preexec_fn / fork() in a multithreaded GTK4 + libmpv process; posix_spawn is used here.
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 stdin=subprocess.DEVNULL,
-                preexec_fn=self._lower_priority,
             )
             with self._lock:
                 if self._destroyed or seq != self._request_seq:

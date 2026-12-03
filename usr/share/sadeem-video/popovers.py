@@ -13,8 +13,9 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
+gi.require_version("Gio", "2.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, Gtk, Pango
+from gi.repository import Adw, Gio, Gtk, Pango
 
 import i18n
 import playlist
@@ -1517,3 +1518,59 @@ def build_shortcuts_page() -> Gtk.Widget:
 
     tv.set_content(pref_page)
     return tv
+
+
+def prompt_open_file(win, add_to_playlist: bool = False) -> None:
+    flt = Gtk.FileFilter()
+    flt.set_name(t("filter_videos"))
+    for ext in sorted(playlist.VIDEO_EXTENSIONS):
+        flt.add_suffix(ext.lstrip("."))
+
+    if hasattr(Gtk, "FileDialog"):
+        dlg = Gtk.FileDialog(title=t("add_files") if add_to_playlist else t("open_file"))
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(flt)
+        dlg.set_filters(filters)
+
+        def _on_done(d, res):
+            try:
+                files = d.open_multiple_finish(res)
+            except Exception:
+                return
+            paths = [files.get_item(i).get_path() for i in range(files.get_n_items())]
+            paths = [p for p in paths if p]
+            if not paths:
+                return
+            if add_to_playlist and win.playlist_mgr.current_path:
+                win.playlist_mgr.add_files(paths)
+                win._refresh_playlist_ui()
+            else:
+                win.open_paths(paths)
+
+        dlg.open_multiple(win, None, _on_done)
+
+
+def prompt_load_subtitle(win) -> None:
+    win.tracks_popover.popdown()
+    flt = Gtk.FileFilter()
+    flt.set_name(t("filter_subtitles"))
+    for ext in sorted(playlist.SUBTITLE_EXTENSIONS):
+        flt.add_suffix(ext.lstrip("."))
+
+    if hasattr(Gtk, "FileDialog"):
+        dlg = Gtk.FileDialog(title=t("load_subtitle"))
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(flt)
+        dlg.set_filters(filters)
+
+        def _on_done(d, res):
+            try:
+                f = d.open_finish(res)
+            except Exception:
+                return
+            path = f.get_path() if f else None
+            if path and win.engine.is_initialized:
+                win.engine.add_subtitle(path)
+                win._show_osd(t("sub_added"))
+
+        dlg.open(win, None, _on_done)
