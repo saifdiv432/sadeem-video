@@ -11,6 +11,7 @@ import re
 import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import unquote, urlparse
 
 
 VIDEO_EXTENSIONS = frozenset({
@@ -35,12 +36,25 @@ def is_network_url(path: str) -> bool:
     return bool(_URI_SCHEME_RE.match(low))
 
 
+def _file_uri_to_local_path(target: str) -> str:
+    stripped = target.strip()
+    parsed = urlparse(stripped)
+    if parsed.netloc in ("", "localhost"):
+        path = unquote(parsed.path)
+    else:
+        path = unquote(f"/{parsed.netloc}{parsed.path}")
+    return os.path.abspath(path or "/")
+
+
 def normalize_media_target(target: str) -> str:
     if not target:
         return ""
-    if is_network_url(target):
-        return target.strip()
-    return os.path.abspath(target)
+    stripped = target.strip()
+    if stripped.lower().startswith("file://"):
+        return _file_uri_to_local_path(stripped)
+    if is_network_url(stripped):
+        return stripped
+    return os.path.abspath(stripped)
 
 
 def natural_sort_key(text: str) -> Tuple:
@@ -56,16 +70,20 @@ def natural_sort_key(text: str) -> Tuple:
 
 
 def is_video_file(path: str) -> bool:
-    return os.path.splitext(path)[1].lower() in VIDEO_EXTENSIONS
+    norm = _file_uri_to_local_path(path) if path and path.strip().lower().startswith("file://") else path
+    return os.path.splitext(norm)[1].lower() in VIDEO_EXTENSIONS
 
 
 def is_subtitle_file(path: str) -> bool:
-    return os.path.splitext(path)[1].lower() in SUBTITLE_EXTENSIONS
+    norm = _file_uri_to_local_path(path) if path and path.strip().lower().startswith("file://") else path
+    return os.path.splitext(norm)[1].lower() in SUBTITLE_EXTENSIONS
 
 
 def scan_sibling_videos(file_path: str) -> List[str]:
     """Return naturally sorted video paths from file_path's parent directory."""
-    abs_path = os.path.abspath(file_path)
+    abs_path = normalize_media_target(file_path)
+    if not abs_path or is_network_url(abs_path):
+        return []
     parent = os.path.dirname(abs_path)
     if not parent or not os.path.isdir(parent):
         return [abs_path] if os.path.isfile(abs_path) else []
@@ -103,7 +121,7 @@ class PlaylistManager:
         return None
 
     def load_with_siblings(self, target_path: str) -> Optional[str]:
-        abs_target = os.path.abspath(target_path)
+        abs_target = normalize_media_target(target_path)
         siblings = scan_sibling_videos(abs_target)
         self.items = siblings
         if abs_target in self.items:
@@ -121,8 +139,8 @@ class PlaylistManager:
         for p in paths:
             if not p:
                 continue
-            abs_p = os.path.abspath(p)
-            if is_subtitle_file(abs_p):
+            abs_p = normalize_media_target(p)
+            if not abs_p or is_network_url(abs_p) or is_subtitle_file(abs_p):
                 continue
             if abs_p not in existing and os.path.isfile(abs_p):
                 existing.add(abs_p)
@@ -293,7 +311,13 @@ class StateStore:
                 except OSError:
                     pass
 
-    def record_recent(self, file_path: str, pos: float = 0.0, duration: float = 0.0) -> None:
+    def record_recent(
+        self,
+        file_path: str,
+        pos: float = 0.0,
+        duration: float = 0.0,
+        preserve_pos: bool = False,
+    ) -> None:
         if not file_path:
             return
         norm = normalize_media_target(file_path)
@@ -305,16 +329,18 @@ class StateStore:
         if existing is not None:
             if clean_dur > 0.0:
                 existing["duration"] = clean_dur
-                existing["pos"] = clean_pos
-            elif clean_pos > 0.0:
+                if not preserve_pos:
+                    existing["pos"] = clean_pos
+            elif clean_pos > 0.0 and not preserve_pos:
                 existing["pos"] = clean_pos
             existing["last_watched"] = now
         else:
+            saved_pos = self.get_resume_position(norm) if (preserve_pos and clean_pos <= 0.0) else clean_pos
             recent.insert(
                 0,
                 {
                     "path": norm,
-                    "pos": clean_pos,
+                    "pos": round(max(0.0, float(saved_pos)), 2),
                     "duration": clean_dur,
                     "last_watched": now,
                 },

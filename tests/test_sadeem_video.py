@@ -1053,6 +1053,196 @@ class TestSadeemVideo(unittest.TestCase):
             win.shutdown()
             win.destroy()
 
+    def test_phase1_audit_fixes_markup_keys_resume_wrap_uri_minimode_panscan(self):
+        from urllib.parse import quote
+        import thumbnails
+
+        # 1. file:// URI normalization across playlist, ThumbnailExtractor & open_paths
+        vid_special = os.path.join(self.tmp_dir.name, "Tom & Jerry.mp4")
+        vid_two = os.path.join(self.tmp_dir.name, "Episode 2.mp4")
+        for p in (vid_special, vid_two):
+            with open(p, "wb") as fp:
+                fp.write(b"data")
+
+        file_uri = "file://" + quote(vid_special)
+        self.assertEqual(playlist.normalize_media_target(file_uri), os.path.abspath(vid_special))
+        self.assertTrue(playlist.is_video_file(file_uri))
+
+        pm = playlist.PlaylistManager()
+        self.assertEqual(pm.load_with_siblings(file_uri), os.path.abspath(vid_special))
+        self.assertEqual(len(pm.items), 2)
+        pm.clear()
+        self.assertEqual(pm.add_files([file_uri, "file://" + quote(vid_two)]), 2)
+
+        ext = thumbnails.ThumbnailExtractor(ffmpeg_bin="/bin/true")
+        self.assertTrue(ext.can_extract_for(file_uri))
+        ext._put_cached((os.path.abspath(vid_special), 2.0), b"PNG_URI")
+        self.assertEqual(ext.get_cached(file_uri, 2.0, 100.0), b"PNG_URI")
+        ext.shutdown()
+
+        fake = _FakeMpvLib()
+        eng = mpv_engine.MpvEngine(libmpv=fake)
+        store = playlist.StateStore(state_path=os.path.join(self.tmp_dir.name, "audit_p1.json"))
+        store.set_position(vid_special, 450.0, 1200.0)
+        store.set_setting("resume_mode", "ask")
+        store.save()
+
+        app = video_app.SadeemVideoApp()
+        app.set_application_id("org.sadeem.Video.TestAuditP1")
+        app.set_flags(Gio.ApplicationFlags.NON_UNIQUE | Gio.ApplicationFlags.HANDLES_OPEN)
+        app.register(None)
+        win = video_app.SadeemVideoWindow(app=app, engine=eng, state_store=store)
+        try:
+            # 2. Resume position in 'ask' mode preserved across FILE_LOADED & 3s poll ticks
+            win.open_paths([file_uri])
+            self.assertEqual(win.playlist_mgr.current_path, os.path.abspath(vid_special))
+            win._start_playback(win.playlist_mgr.current_path)
+            self.assertTrue(win.resume_revealer.get_reveal_child())
+
+            fake.props_double["duration"] = 1200.0
+            fake.props_double["time-pos"] = 0.0
+            win._handle_mpv_event({"event_id": mpv_engine.MPV_EVENT_FILE_LOADED, "error": 0})
+            self.assertAlmostEqual(store.get_resume_position(vid_special), 450.0, places=1)
+            self.assertAlmostEqual(store.data["recent_files"][0]["pos"], 450.0, places=1)
+
+            fake.props_double["time-pos"] = 3.0
+            win._last_saved_save_tick = 0.0
+            win._sync_playback_ui()
+            self.assertAlmostEqual(store.get_resume_position(vid_special), 450.0, places=1)
+            self.assertAlmostEqual(store.data["recent_files"][0]["pos"], 450.0, places=1)
+
+            # Accepting resume clears pending lock so subsequent ticks update normally
+            win._on_resume_action_clicked(None)
+            self.assertIsNone(win._awaiting_resume_path)
+            fake.props_double["time-pos"] = 460.0
+            win._last_saved_save_tick = 0.0
+            win._sync_playback_ui()
+            self.assertAlmostEqual(store.get_resume_position(vid_special), 460.0, places=1)
+
+            # 3. Media Info Adw.ActionRow disables markup so '&' filenames don't fail parsing
+            win.play_path(vid_special)
+            info_page = win.build_media_info_page()
+
+            def _collect_action_rows(widget):
+                out = []
+                if isinstance(widget, Adw.ActionRow):
+                    out.append(widget)
+                child = widget.get_first_child()
+                while child is not None:
+                    out.extend(_collect_action_rows(child))
+                    child = child.get_next_sibling()
+                return out
+
+            rows = _collect_action_rows(info_page)
+            self.assertTrue(rows)
+            self.assertTrue(all(not r.get_use_markup() for r in rows))
+            self.assertTrue(any("Tom & Jerry.mp4" in (r.get_subtitle() or "") for r in rows))
+
+            # 4. loop_playlist wrap on play_next / play_previous & MPRIS CanGoNext / CanGoPrevious
+            win.set_loop_mode("playlist")
+            win.playlist_mgr.set_current(len(win.playlist_mgr.items) - 1)
+            props = win.mpris_service.get_player_properties()
+            self.assertTrue(props["CanGoNext"].get_boolean())
+            self.assertTrue(props["CanGoPrevious"].get_boolean())
+            win.play_next()
+            self.assertEqual(win.playlist_mgr.current_index, 0)
+            win.play_previous()
+            self.assertEqual(win.playlist_mgr.current_index, len(win.playlist_mgr.items) - 1)
+
+            # 5. toggle_mini_mode calls unmaximize() when maximized & restores maximize on exit
+            win_actions = []
+            orig_is_max = win.is_maximized
+            orig_unmax = win.unmaximize
+            orig_max = win.maximize
+            try:
+                win.is_maximized = lambda: True
+                win.unmaximize = lambda: win_actions.append("unmaximize")
+                win.maximize = lambda: win_actions.append("maximize")
+                win.toggle_mini_mode()
+                self.assertIn("unmaximize", win_actions)
+                self.assertTrue(win._is_mini_mode)
+                win.toggle_mini_mode()
+                self.assertIn("maximize", win_actions)
+                self.assertFalse(win._is_mini_mode)
+            finally:
+                win.is_maximized = orig_is_max
+                win.unmaximize = orig_unmax
+                win.maximize = orig_max
+
+            # 6. aspect_fill <-> panscan_switch sync
+            win._set_aspect("fill")
+            self.assertTrue(win._panscan_enabled)
+            self.assertTrue(win.panscan_switch.get_active())
+            win.panscan_switch.set_active(False)
+            self.assertEqual(win._current_aspect, "auto")
+            self.assertFalse(win._panscan_enabled)
+
+            # 7. _on_key_pressed: modifier isolation, popover/dialog protection & focus widgets
+            calls = []
+            orig_fs_toggle = win.toggle_fullscreen
+            orig_shot = win.take_screenshot
+            orig_play = win.toggle_play_pause
+            orig_seek = win.seek_relative
+            orig_unfs = win.unfullscreen
+            orig_is_fs = win.is_fullscreen
+            orig_get_focus = win.get_focus
+            orig_get_dlg = getattr(win, "get_visible_dialog", None)
+            try:
+                win.toggle_fullscreen = lambda: calls.append("fs")
+                win.take_screenshot = lambda: calls.append("shot")
+                win.toggle_play_pause = lambda: calls.append("play")
+                win.seek_relative = lambda d: calls.append(("seek", d))
+                win.unfullscreen = lambda: calls.append("unfs")
+
+                # Ctrl+F / Ctrl+S must NOT trigger F / S shortcuts
+                self.assertFalse(win._on_key_pressed(None, Gdk.KEY_f, 0, Gdk.ModifierType.CONTROL_MASK))
+                self.assertFalse(win._on_key_pressed(None, Gdk.KEY_s, 0, Gdk.ModifierType.CONTROL_MASK))
+                self.assertFalse(win._on_key_pressed(None, Gdk.KEY_space, 0, Gdk.ModifierType.CONTROL_MASK))
+                self.assertEqual(calls, [])
+
+                # Plain F triggers fullscreen
+                self.assertTrue(win._on_key_pressed(None, Gdk.KEY_f, 0, Gdk.ModifierType(0)))
+                self.assertEqual(calls, ["fs"])
+                calls.clear()
+
+                # Popover open blocks Space, letters, and Escape from unfullscreening
+                win._active_popovers = 1
+                win.is_fullscreen = lambda: True
+                self.assertFalse(win._on_key_pressed(None, Gdk.KEY_space, 0, Gdk.ModifierType(0)))
+                self.assertFalse(win._on_key_pressed(None, Gdk.KEY_Left, 0, Gdk.ModifierType(0)))
+                self.assertFalse(win._on_key_pressed(None, Gdk.KEY_Escape, 0, Gdk.ModifierType(0)))
+                self.assertEqual(calls, [])
+                win._active_popovers = 0
+
+                # Visible Adw.Dialog blocks Space and Escape
+                if hasattr(win, "get_visible_dialog"):
+                    win.get_visible_dialog = lambda: object()
+                    self.assertFalse(win._on_key_pressed(None, Gdk.KEY_space, 0, Gdk.ModifierType(0)))
+                    self.assertFalse(win._on_key_pressed(None, Gdk.KEY_Escape, 0, Gdk.ModifierType(0)))
+                    self.assertEqual(calls, [])
+                    win.get_visible_dialog = orig_get_dlg
+
+                # Focused Gtk.Scale / Gtk.Switch / Gtk.Button / Gtk.ListBoxRow ignores Space & Arrows
+                for widget in (win.volume_scale, win.panscan_switch, win.open_btn, Gtk.ListBoxRow()):
+                    win.get_focus = lambda w=widget: w
+                    self.assertFalse(win._on_key_pressed(None, Gdk.KEY_space, 0, Gdk.ModifierType(0)))
+                    self.assertFalse(win._on_key_pressed(None, Gdk.KEY_Left, 0, Gdk.ModifierType(0)))
+                    self.assertFalse(win._on_key_pressed(None, Gdk.KEY_Up, 0, Gdk.ModifierType(0)))
+                self.assertEqual(calls, [])
+            finally:
+                win.toggle_fullscreen = orig_fs_toggle
+                win.take_screenshot = orig_shot
+                win.toggle_play_pause = orig_play
+                win.seek_relative = orig_seek
+                win.unfullscreen = orig_unfs
+                win.is_fullscreen = orig_is_fs
+                win.get_focus = orig_get_focus
+                if orig_get_dlg is not None:
+                    win.get_visible_dialog = orig_get_dlg
+        finally:
+            win.shutdown()
+            win.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

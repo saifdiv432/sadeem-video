@@ -1447,7 +1447,10 @@ def build_media_info_page(win) -> Gtk.Widget:
         (t("info_file_path"), path_str),
     ]
     for label, val in rows:
-        row = Adw.ActionRow(title=label, subtitle=str(val))
+        row = Adw.ActionRow()
+        row.set_use_markup(False)
+        row.set_title(str(label))
+        row.set_subtitle(str(val))
         row.set_subtitle_selectable(True)
         grp.add(row)
 
@@ -1574,3 +1577,75 @@ def prompt_load_subtitle(win) -> None:
                 win._show_osd(t("sub_added"))
 
         dlg.open(win, None, _on_done)
+
+
+def build_playlist_sidebar(win) -> Gtk.Widget:
+    panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+    hdr = Adw.HeaderBar()
+    hdr.set_show_end_title_buttons(False)
+    hdr.set_show_start_title_buttons(False)
+    hdr_title = Adw.WindowTitle(title=t("playlist"), subtitle="")
+    win.playlist_header_title = hdr_title
+    hdr.set_title_widget(hdr_title)
+
+    add_btn = Gtk.Button.new_from_icon_name("list-add-symbolic")
+    add_btn.set_tooltip_text(t("add_files"))
+    add_btn.connect("clicked", lambda *_: win.prompt_open_file(add_to_playlist=True))
+    hdr.pack_start(add_btn)
+
+    clr_btn = Gtk.Button.new_from_icon_name("edit-clear-all-symbolic")
+    clr_btn.set_tooltip_text(t("clear_playlist"))
+    clr_btn.connect("clicked", lambda *_: win._clear_playlist())
+    hdr.pack_end(clr_btn)
+    panel.append(hdr)
+
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    scroll.set_vexpand(True)
+
+    win.playlist_listbox = Gtk.ListBox()
+    win.playlist_listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+    win.playlist_listbox.add_css_class("navigation-sidebar")
+    win.playlist_listbox.connect("row-activated", win._on_playlist_row_activated)
+    scroll.set_child(win.playlist_listbox)
+    panel.append(scroll)
+    return panel
+
+
+def build_seek_thumbnail_popover(win) -> None:
+    win.thumb_popover = Gtk.Popover()
+    win.thumb_popover.set_parent(win.seek_scale)
+    win.thumb_popover.set_autohide(False)
+    win.thumb_popover.set_can_target(False)
+    win.thumb_popover.set_has_arrow(False)
+    win.thumb_popover.set_position(Gtk.PositionType.TOP)
+    win.thumb_popover.set_offset(0, -8)
+
+    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    card.add_css_class("sadeem-thumb-preview")
+
+    win.thumb_picture = Gtk.Picture()
+    win.thumb_picture.set_size_request(160, 90)
+    win.thumb_picture.set_content_fit(Gtk.ContentFit.COVER)
+    win.thumb_picture.set_visible(False)
+    card.append(win.thumb_picture)
+
+    win.thumb_time_lbl = Gtk.Label(label="00:00")
+    win.thumb_time_lbl.add_css_class("sadeem-tabular-val")
+    card.append(win.thumb_time_lbl)
+
+    win.thumb_chapter_lbl = Gtk.Label(label="")
+    win.thumb_chapter_lbl.add_css_class("caption")
+    win.thumb_chapter_lbl.add_css_class("dim-label")
+    win.thumb_chapter_lbl.set_max_width_chars(24)
+    win.thumb_chapter_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+    win.thumb_chapter_lbl.set_visible(False)
+    card.append(win.thumb_chapter_lbl)
+
+    win.thumb_popover.set_child(card)
+
+    seek_motion = Gtk.EventControllerMotion()
+    seek_motion.connect("motion", win._on_seek_hover_motion)
+    seek_motion.connect("leave", win._on_seek_hover_leave)
+    win.seek_scale.add_controller(seek_motion)

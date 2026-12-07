@@ -198,6 +198,7 @@ class MprisService:
         pos = win.engine.get_time_pos() if (has_media and win.engine.is_initialized) else 0.0
         vol = win.engine.get_volume() if win.engine.is_initialized else 100.0
         speed = float(getattr(win, "_current_speed", 1.0))
+        wrap = getattr(win, "_loop_mode", "off") == "playlist"
         return {
             "path": cur or "",
             "has_media": has_media,
@@ -206,8 +207,8 @@ class MprisService:
             "position": float(pos or 0.0),
             "volume": max(0.0, float(vol) / 100.0),
             "rate": max(0.25, min(3.0, speed)),
-            "can_next": win.playlist_mgr.has_next(wrap=False),
-            "can_prev": win.playlist_mgr.has_previous(wrap=False),
+            "can_next": win.playlist_mgr.has_next(wrap=wrap),
+            "can_prev": win.playlist_mgr.has_previous(wrap=wrap),
             "track_index": win.playlist_mgr.current_index,
         }
 

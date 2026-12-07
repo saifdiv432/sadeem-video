@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import threading
 from typing import Any, Callable, Optional, Tuple
+from urllib.parse import unquote, urlparse
 
 
 _NETWORK_URI_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
@@ -24,6 +25,20 @@ def is_network_url(target: str) -> bool:
     if low.startswith("file://"):
         return False
     return bool(_NETWORK_URI_RE.match(low))
+
+
+def _resolve_local_path(target: Optional[str]) -> str:
+    if not target:
+        return ""
+    stripped = target.strip()
+    if stripped.lower().startswith("file://"):
+        parsed = urlparse(stripped)
+        if parsed.netloc in ("", "localhost"):
+            path = unquote(parsed.path)
+        else:
+            path = unquote(f"/{parsed.netloc}{parsed.path}")
+        return os.path.abspath(path or "/")
+    return stripped
 
 
 def compute_quantized_step(duration: float) -> float:
@@ -90,7 +105,8 @@ class ThumbnailExtractor:
     def can_extract_for(path: Optional[str]) -> bool:
         if not path or is_network_url(path):
             return False
-        return os.path.isfile(path)
+        local_path = _resolve_local_path(path)
+        return bool(local_path) and os.path.isfile(local_path)
 
     def _dispatch(self, fn: Callable[[], None]) -> None:
         if self._destroyed:
@@ -128,18 +144,20 @@ class ThumbnailExtractor:
 
     def set_video(self, path: Optional[str]) -> None:
         """Switch active video source and discard stale queued extractions."""
+        norm = _resolve_local_path(path) if path and not is_network_url(path) else path
         with self._lock:
-            if path == self._current_video:
+            if norm == self._current_video:
                 return
-            self._current_video = path
+            self._current_video = norm
             self._request_seq += 1
             self._cancel_timer_locked()
             self._terminate_active_proc_locked()
             self._cache.clear()
 
     def get_cached(self, video_path: str, seconds: float, duration: float) -> Optional[bytes]:
+        local_path = _resolve_local_path(video_path)
         q_ts = quantize_timestamp(seconds, duration)
-        key = (video_path, q_ts)
+        key = (local_path, q_ts)
         with self._lock:
             data = self._cache.get(key)
             if data is not None:
@@ -168,19 +186,20 @@ class ThumbnailExtractor:
         if not self.is_available or not self.can_extract_for(video_path):
             return False
 
+        local_path = _resolve_local_path(video_path)
         q_ts = quantize_timestamp(seconds, duration)
-        key = (video_path, q_ts)
+        key = (local_path, q_ts)
 
         with self._lock:
             if self._destroyed:
                 return False
-            self._current_video = video_path
+            self._current_video = local_path
             if key in self._cache:
                 self._cache.move_to_end(key)
                 cached = self._cache[key]
                 self._request_seq += 1
                 self._cancel_timer_locked()
-                self._dispatch(lambda vp=video_path, ts=q_ts, b=cached: on_ready(vp, ts, b))
+                self._dispatch(lambda vp=local_path, ts=q_ts, b=cached: on_ready(vp, ts, b))
                 return True
 
             self._request_seq += 1
@@ -190,7 +209,7 @@ class ThumbnailExtractor:
             timer = threading.Timer(
                 self._debounce_s,
                 self._start_worker,
-                args=(seq, video_path, q_ts, on_ready),
+                args=(seq, local_path, q_ts, on_ready),
             )
             timer.daemon = True
             self._debounce_timer = timer
