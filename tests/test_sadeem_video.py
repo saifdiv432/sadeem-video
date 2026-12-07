@@ -1243,6 +1243,181 @@ class TestSadeemVideo(unittest.TestCase):
             win.shutdown()
             win.destroy()
 
+    def test_phase2_audit_subtitles_throttle_deadlock_corrupt_state_mpris_and_close(self):
+        import json
+        import mpris
+        import thumbnails
+
+        # 1. ThumbnailExtractor: cache-hit callback with dispatcher=None does NOT deadlock + proc.wait on terminate
+        vid = os.path.join(self.tmp_dir.name, "p2_clip.mp4")
+        sub = os.path.join(self.tmp_dir.name, "p2_sub.srt")
+        with open(vid, "wb") as fp:
+            fp.write(b"fakevid")
+        with open(sub, "w", encoding="utf-8") as fp:
+            fp.write("1\n00:00:00,000 --> 00:00:01,000\nHello\n")
+
+        ext = thumbnails.ThumbnailExtractor(ffmpeg_bin="/bin/true", dispatcher=None)
+        ext._put_cached((os.path.abspath(vid), 2.0), b"PNG_DATA")
+        reentered = []
+
+        def _on_hit(vp, ts, _data):
+            reentered.append(ext.get_cached(vp, ts, 100.0))
+
+        self.assertTrue(ext.request_thumbnail(vid, 2.0, 100.0, _on_hit))
+        self.assertEqual(reentered, [b"PNG_DATA"])
+
+        fake_proc = mock.Mock()
+        fake_proc.poll.return_value = None
+        ext._active_proc = fake_proc
+        ext.clear()
+        fake_proc.kill.assert_called_once()
+        fake_proc.wait.assert_called_once()
+        ext.shutdown()
+
+        # 2. StateStore.save() & window init tolerate corrupted non-numeric JSON fields
+        bad_state_path = os.path.join(self.tmp_dir.name, "corrupt_state.json")
+        with open(bad_state_path, "w", encoding="utf-8") as fp:
+            json.dump(
+                {
+                    "positions": {vid: {"pos": "bad", "duration": "oops", "updated": "nope"}},
+                    "recent_files": [{"path": vid, "last_watched": "nan_str", "pos": "x", "duration": "y"}],
+                    "settings": {"volume": "broken", "speed": None, "sub_pos": "bad"},
+                },
+                fp,
+            )
+        store = playlist.StateStore(state_path=bad_state_path)
+        store.save()  # must not crash or raise
+        self.assertEqual(store.get_resume_position(vid), 0.0)
+
+        # 3. Window checks with corrupted state, deferred sub-add, seek throttle, dialog guard, editor check & Ctrl+Q/W
+        fake = _FakeMpvLib()
+        eng = mpv_engine.MpvEngine(libmpv=fake)
+        app = video_app.SadeemVideoApp()
+        app.set_application_id("org.sadeem.Video.TestAuditP2")
+        app.set_flags(Gio.ApplicationFlags.NON_UNIQUE | Gio.ApplicationFlags.HANDLES_OPEN)
+        app.register(None)
+        win = video_app.SadeemVideoWindow(app=app, engine=eng, state_store=store)
+        try:
+            self.assertEqual(win._current_speed, 1.0)
+            self.assertEqual(win._sub_pos_val, 100)
+
+            # Deferred sub-add until MPV_EVENT_FILE_LOADED
+            fake.async_commands.clear()
+            win.open_paths([vid, sub])
+            sub_cmds_before = [c for _, c in fake.async_commands if c and c[0] == "sub-add"]
+            self.assertEqual(sub_cmds_before, [])
+            win._handle_mpv_event({"event_id": mpv_engine.MPV_EVENT_FILE_LOADED, "error": 0})
+            sub_cmds_after = [c for _, c in fake.async_commands if c and c[0] == "sub-add"]
+            self.assertEqual(sub_cmds_after, [["sub-add", os.path.abspath(sub), "select"]])
+
+            # Seek throttling during drag + anti-snapback guard + flush on drag end
+            fake.props_double["duration"] = 100.0
+            fake.async_commands.clear()
+            win._on_seek_drag_begin()
+            win._on_seek_change_value(win.seek_scale, Gtk.ScrollType.JUMP, 10.0)
+            win._on_seek_change_value(win.seek_scale, Gtk.ScrollType.JUMP, 25.0)
+            win._on_seek_change_value(win.seek_scale, Gtk.ScrollType.JUMP, 40.0)
+            seek_cmds = [c for _, c in fake.async_commands if c and c[0] == "seek"]
+            self.assertEqual(len(seek_cmds), 1)
+            self.assertEqual(seek_cmds[0], ["seek", "10.000", "absolute"])
+            self.assertTrue(win._clear_seeking_guard())  # stays True while dragging
+            win._on_seek_drag_end()
+            seek_cmds_after = [c for _, c in fake.async_commands if c and c[0] == "seek"]
+            self.assertEqual(seek_cmds_after[-1], ["seek", "40.000", "absolute"])
+
+            # MPRIS MaximumRate=4.0, SetPosition track_id validation & clamping, start() failure cleanup
+            props = win.mpris_service.get_player_properties()
+            self.assertEqual(props["MaximumRate"].get_double(), 4.0)
+            fake.async_commands.clear()
+            win._at_eof = True
+            wrong_inv = mock.Mock()
+            win.mpris_service._on_method_call(
+                None, None, None, mpris.MPRIS_IFACE_PLAYER, "SetPosition",
+                GLib.Variant("(ox)", ("/org/mpris/MediaPlayer2/Track/999", 50_000_000)), wrong_inv
+            )
+            self.assertEqual([c for _, c in fake.async_commands if c and c[0] == "seek"], [])
+
+            cur_tid = f"/org/mpris/MediaPlayer2/Track/{max(1, win.playlist_mgr.current_index + 1)}"
+            ok_inv = mock.Mock()
+            win.mpris_service._on_method_call(
+                None, None, None, mpris.MPRIS_IFACE_PLAYER, "SetPosition",
+                GLib.Variant("(ox)", (cur_tid, 500_000_000)), ok_inv
+            )
+            self.assertIn((0, ["seek", "100.000", "absolute"]), fake.async_commands)
+            self.assertFalse(win._at_eof)
+
+            svc = mpris.MprisService(win)
+            fake_conn = mock.Mock()
+            fake_conn.register_object.return_value = 0
+            with mock.patch("mpris.Gio.bus_get_sync", return_value=fake_conn):
+                self.assertFalse(svc.start())
+                self.assertIsNone(svc._conn)
+
+            # Dialog stacking guard
+            if hasattr(win, "get_visible_dialog"):
+                dlg_mock = mock.Mock()
+                orig_get_dlg = win.get_visible_dialog
+                try:
+                    win.get_visible_dialog = lambda: dlg_mock
+                    self.assertIs(win.show_media_info_dialog(), dlg_mock)
+                    self.assertIs(win.show_shortcuts_dialog(), dlg_mock)
+                finally:
+                    win.get_visible_dialog = orig_get_dlg
+
+            # Missing video editor does not pause and displays error OSD
+            win._sync_play_pause_state(False, trigger_hud=False)
+            with mock.patch("app.shutil.which", return_value=None):
+                win._on_edit_video_clicked(None)
+            self.assertTrue(win.is_playing)
+            self.assertEqual(win.osd_label.get_text(), video_i18n.t("err_editor_missing"))
+
+            # Unique screenshot paths in same second & OSError safety
+            shots_dir = os.path.join(self.tmp_dir.name, "shots")
+            with mock.patch("app.get_screenshots_dir", return_value=shots_dir):
+                with mock.patch("app.os.makedirs", side_effect=OSError("perm denied")):
+                    win.take_screenshot()
+                    self.assertEqual(win.osd_label.get_text(), video_i18n.t("err_screenshot"))
+                win.take_screenshot()
+                first_name = win.osd_label.get_text()
+                with mock.patch("app.time.time", return_value=1700000000.25), \
+                     mock.patch("app.time.strftime", return_value="2023-11-14_22-13-20"):
+                    os.makedirs(shots_dir, exist_ok=True)
+                    prefix = video_i18n.t("filename_screenshot_prefix") or "video_snapshot"
+                    existing_p = os.path.join(shots_dir, f"{prefix}_2023-11-14_22-13-20_250.png")
+                    with open(existing_p, "wb") as fp:
+                        fp.write(b"png")
+                    fake.commands.clear()
+                    win.take_screenshot()
+                    shot_cmd = [c for c in fake.commands if c and c[0] == "screenshot-to-file"]
+                    self.assertEqual(len(shot_cmd), 1)
+                    self.assertTrue(shot_cmd[0][1].endswith("_1.png"))
+                    self.assertTrue(first_name)
+
+            # Ctrl+Q & Ctrl+W close window
+            close_calls = []
+            orig_close = win.close
+            try:
+                win.close = lambda: close_calls.append("close")
+                self.assertTrue(win._on_key_pressed(None, Gdk.KEY_q, 0, Gdk.ModifierType.CONTROL_MASK))
+                self.assertTrue(win._on_key_pressed(None, Gdk.KEY_w, 0, Gdk.ModifierType.CONTROL_MASK))
+                self.assertEqual(close_calls, ["close", "close"])
+            finally:
+                win.close = orig_close
+
+            # Desktop MIME & README language fix checks
+            with open(os.path.join(REPO_ROOT, "usr/share/applications/sadeem-video.desktop"), "r", encoding="utf-8") as fp:
+                desk_txt = fp.read()
+            for extra_mime in ("video/x-ms-wmv", "video/x-m4v", "video/3gpp2"):
+                self.assertIn(extra_mime, desk_txt)
+            with open(os.path.join(REPO_ROOT, "README.md"), "r", encoding="utf-8") as fp:
+                readme_txt = fp.read()
+            self.assertIn("Italian, Chinese", readme_txt)
+            self.assertNotIn("Indonesian", readme_txt)
+            self.assertNotIn("Japanese", readme_txt)
+        finally:
+            win.shutdown()
+            win.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

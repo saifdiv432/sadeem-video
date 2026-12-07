@@ -9,7 +9,7 @@ Fast, native **GTK4 + Libadwaita** cinema video player built directly on **`libm
 - Smart playlist sidebar, drag-and-drop, URL opening, and recent history state
 - Asynchronous `ffmpeg` seek-bar frame thumbnail previews
 - MPRIS2 D-Bus integration (`org.mpris.MediaPlayer2.sadeem_video`)
-- 10 built-in UI languages (Arabic, English, French, Spanish, German, Turkish, Indonesian, Portuguese, Russian, Japanese) with isolated RTL/LTR layout handling
+- 10 built-in UI languages (Arabic, English, French, Spanish, German, Turkish, Russian, Portuguese, Italian, Chinese) with isolated RTL/LTR layout handling
 - No GNOME-only `gsettings` runtime dependency — runs natively on both GNOME (Silverblue) and KDE Plasma (Kinoite)
 
 ## Installation on Fedora

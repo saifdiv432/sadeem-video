@@ -34,6 +34,9 @@ SUPPORTED_MIMES = [
     "video/ogg",
     "video/mp2t",
     "video/3gpp",
+    "video/3gpp2",
+    "video/x-m4v",
+    "video/x-ms-wmv",
 ]
 
 MPRIS_XML = """
@@ -187,6 +190,9 @@ class MprisService:
                 )
             except Exception:
                 self._owner_id = 0
+        else:
+            self._owner_id = 0
+            self._conn = None
 
         return self.is_registered
 
@@ -206,7 +212,7 @@ class MprisService:
             "duration": float(dur or 0.0),
             "position": float(pos or 0.0),
             "volume": max(0.0, float(vol) / 100.0),
-            "rate": max(0.25, min(3.0, speed)),
+            "rate": max(0.25, min(4.0, speed)),
             "can_next": win.playlist_mgr.has_next(wrap=wrap),
             "can_prev": win.playlist_mgr.has_previous(wrap=wrap),
             "track_index": win.playlist_mgr.current_index,
@@ -234,7 +240,7 @@ class MprisService:
             "Volume": GLib.Variant("d", st["volume"]),
             "Position": GLib.Variant("x", seconds_to_us(st["position"])),
             "MinimumRate": GLib.Variant("d", 0.25),
-            "MaximumRate": GLib.Variant("d", 3.0),
+            "MaximumRate": GLib.Variant("d", 4.0),
             "CanGoNext": GLib.Variant("b", st["can_next"]),
             "CanGoPrevious": GLib.Variant("b", st["can_prev"]),
             "CanPlay": GLib.Variant("b", st["has_media"]),
@@ -274,7 +280,7 @@ class MprisService:
                 win.adjust_volume(new_pct - cur_pct)
             return True
         if property_name == "Rate":
-            rate = max(0.25, min(3.0, float(value.get_double())))
+            rate = max(0.25, min(4.0, float(value.get_double())))
             win.set_speed(rate)
             return True
         return False
@@ -323,11 +329,19 @@ class MprisService:
                     (offset_us,) = parameters.unpack()
                     win.seek_relative(us_to_seconds(offset_us))
                 elif method_name == "SetPosition":
-                    _track_id, pos_us = parameters.unpack()
+                    track_id, pos_us = parameters.unpack()
                     if win.engine.is_initialized and win.playlist_mgr.current_path:
-                        sec = max(0.0, us_to_seconds(pos_us))
-                        win.engine.seek_absolute(sec)
-                        self.emit_seeked(sec)
+                        idx = max(1, int(win.playlist_mgr.current_index) + 1)
+                        expected_tid = f"/org/mpris/MediaPlayer2/Track/{idx}"
+                        if str(track_id) == expected_tid:
+                            dur = float(win.engine.get_duration() or 0.0)
+                            sec = max(0.0, us_to_seconds(pos_us))
+                            if dur > 0.0:
+                                sec = min(sec, dur)
+                            if hasattr(win, "_at_eof"):
+                                win._at_eof = False
+                            win.engine.seek_absolute(sec)
+                            self.emit_seeked(sec)
                 elif method_name == "OpenUri":
                     (uri,) = parameters.unpack()
                     if uri:

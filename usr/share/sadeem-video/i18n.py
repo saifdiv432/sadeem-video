@@ -198,6 +198,9 @@ STRINGS = {
         "info_file_size": "حجم الملف",
         "info_file_path": "المسار / الرابط",
         "info_chapters_count": "عدد الفصول",
+        "filter_all_files": "جميع الملفات",
+        "err_editor_missing": "محرر الفيديو غير مثبّت (sadeem-video-editor غير موجود)",
+        "err_screenshot": "تعذّر حفظ لقطة الشاشة",
     },
     "en": {
         "app_title": "Sadeem Video",
@@ -369,6 +372,9 @@ STRINGS = {
         "info_file_size": "File Size",
         "info_file_path": "Path / URL",
         "info_chapters_count": "Chapters",
+        "filter_all_files": "All Files",
+        "err_editor_missing": "Video editor (sadeem-video-editor) is not installed",
+        "err_screenshot": "Could not save screenshot",
     },
     "fr": {
         "app_title": "Vidéo Sadeem",
@@ -540,6 +546,9 @@ STRINGS = {
         "info_file_size": "Taille du fichier",
         "info_file_path": "Chemin / URL",
         "info_chapters_count": "Chapitres",
+        "filter_all_files": "Tous les fichiers",
+        "err_editor_missing": "L'éditeur vidéo (sadeem-video-editor) n'est pas installé",
+        "err_screenshot": "Impossible d'enregistrer la capture d'écran",
     },
     "es": {
         "app_title": "Sadeem Video",
@@ -711,6 +720,9 @@ STRINGS = {
         "info_file_size": "Tamaño del archivo",
         "info_file_path": "Ruta / URL",
         "info_chapters_count": "Capítulos",
+        "filter_all_files": "Todos los archivos",
+        "err_editor_missing": "El editor de vídeo (sadeem-video-editor) no está instalado",
+        "err_screenshot": "No se pudo guardar la captura de pantalla",
     },
     "de": {
         "app_title": "Sadeem Video",
@@ -882,6 +894,9 @@ STRINGS = {
         "info_file_size": "Dateigröße",
         "info_file_path": "Pfad / URL",
         "info_chapters_count": "Kapitel",
+        "filter_all_files": "Alle Dateien",
+        "err_editor_missing": "Video-Editor (sadeem-video-editor) ist nicht installiert",
+        "err_screenshot": "Screenshot konnte nicht gespeichert werden",
     },
     "tr": {
         "app_title": "Sadeem Video",
@@ -1053,6 +1068,9 @@ STRINGS = {
         "info_file_size": "Dosya Boyutu",
         "info_file_path": "Yol / URL",
         "info_chapters_count": "Bölümler",
+        "filter_all_files": "Tüm Dosyalar",
+        "err_editor_missing": "Video düzenleyici (sadeem-video-editor) yüklü değil",
+        "err_screenshot": "Ekran görüntüsü kaydedilemedi",
     },
     "ru": {
         "app_title": "Видео Sadeem",
@@ -1224,6 +1242,9 @@ STRINGS = {
         "info_file_size": "Размер файла",
         "info_file_path": "Путь / URL",
         "info_chapters_count": "Главы",
+        "filter_all_files": "Все файлы",
+        "err_editor_missing": "Видеоредактор (sadeem-video-editor) не установлен",
+        "err_screenshot": "Не удалось сохранить снимок экрана",
     },
     "pt": {
         "app_title": "Sadeem Vídeo",
@@ -1395,6 +1416,9 @@ STRINGS = {
         "info_file_size": "Tamanho do arquivo",
         "info_file_path": "Caminho / URL",
         "info_chapters_count": "Capítulos",
+        "filter_all_files": "Todos os arquivos",
+        "err_editor_missing": "Editor de vídeo (sadeem-video-editor) não instalado",
+        "err_screenshot": "Não foi possível salvar a captura de tela",
     },
     "it": {
         "app_title": "Sadeem Video",
@@ -1566,6 +1590,9 @@ STRINGS = {
         "info_file_size": "Dimensione file",
         "info_file_path": "Percorso / URL",
         "info_chapters_count": "Capitoli",
+        "filter_all_files": "Tutti i file",
+        "err_editor_missing": "Editor video (sadeem-video-editor) non installato",
+        "err_screenshot": "Impossibile salvare la schermata",
     },
     "zh": {
         "app_title": "Sadeem 视频播放器",
@@ -1737,6 +1764,9 @@ STRINGS = {
         "info_file_size": "文件大小",
         "info_file_path": "路径 / 链接",
         "info_chapters_count": "章节数",
+        "filter_all_files": "所有文件",
+        "err_editor_missing": "未安装视频编辑器（sadeem-video-editor）",
+        "err_screenshot": "无法保存截图",
     },
 }
 

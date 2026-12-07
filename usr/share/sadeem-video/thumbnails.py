@@ -119,9 +119,14 @@ class ThumbnailExtractor:
     def _terminate_active_proc_locked(self) -> None:
         proc = self._active_proc
         self._active_proc = None
-        if proc is not None and proc.poll() is None:
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
             try:
-                proc.kill()
+                proc.wait(timeout=0.5)
             except Exception:
                 pass
 
@@ -190,31 +195,33 @@ class ThumbnailExtractor:
         q_ts = quantize_timestamp(seconds, duration)
         key = (local_path, q_ts)
 
+        cached_hit: Optional[bytes] = None
         with self._lock:
             if self._destroyed:
                 return False
             self._current_video = local_path
             if key in self._cache:
                 self._cache.move_to_end(key)
-                cached = self._cache[key]
+                cached_hit = self._cache[key]
                 self._request_seq += 1
                 self._cancel_timer_locked()
-                self._dispatch(lambda vp=local_path, ts=q_ts, b=cached: on_ready(vp, ts, b))
+            else:
+                self._request_seq += 1
+                seq = self._request_seq
+                self._cancel_timer_locked()
+
+                timer = threading.Timer(
+                    self._debounce_s,
+                    self._start_worker,
+                    args=(seq, local_path, q_ts, on_ready),
+                )
+                timer.daemon = True
+                self._debounce_timer = timer
+                timer.start()
                 return True
 
-            self._request_seq += 1
-            seq = self._request_seq
-            self._cancel_timer_locked()
-
-            timer = threading.Timer(
-                self._debounce_s,
-                self._start_worker,
-                args=(seq, local_path, q_ts, on_ready),
-            )
-            timer.daemon = True
-            self._debounce_timer = timer
-            timer.start()
-            return True
+        self._dispatch(lambda vp=local_path, ts=q_ts, b=cached_hit: on_ready(vp, ts, b))
+        return True
 
     def _start_worker(
         self,

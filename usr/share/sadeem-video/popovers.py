@@ -12,10 +12,11 @@ from typing import Callable, Optional, Tuple
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gio", "2.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, Gio, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, Gtk, Pango
 
 import i18n
 import playlist
@@ -1273,8 +1274,8 @@ def refresh_welcome_recent(win) -> None:
     win.recent_section_box.set_visible(True)
     for entry in items:
         path = str(entry.get("path", ""))
-        pos = float(entry.get("pos", 0.0))
-        dur = float(entry.get("duration", 0.0))
+        pos = playlist.StateStore._safe_float(entry.get("pos", 0.0), 0.0)
+        dur = playlist.StateStore._safe_float(entry.get("duration", 0.0), 0.0)
         is_url = playlist.is_network_url(path)
         disp_name = path if is_url else os.path.basename(path)
 
@@ -1531,9 +1532,14 @@ def prompt_open_file(win, add_to_playlist: bool = False) -> None:
 
     if hasattr(Gtk, "FileDialog"):
         dlg = Gtk.FileDialog(title=t("add_files") if add_to_playlist else t("open_file"))
+        all_flt = Gtk.FileFilter()
+        all_flt.set_name(t("filter_all_files"))
+        all_flt.add_pattern("*")
         filters = Gio.ListStore.new(Gtk.FileFilter)
         filters.append(flt)
+        filters.append(all_flt)
         dlg.set_filters(filters)
+        dlg.set_default_filter(flt)
 
         def _on_done(d, res):
             try:
@@ -1649,3 +1655,190 @@ def build_seek_thumbnail_popover(win) -> None:
     seek_motion.connect("motion", win._on_seek_hover_motion)
     seek_motion.connect("leave", win._on_seek_hover_leave)
     win.seek_scale.add_controller(seek_motion)
+
+
+def build_top_bar(win) -> Gtk.Widget:
+    handle = Gtk.WindowHandle()
+    bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    bar.add_css_class("sadeem-hud-top")
+    handle.set_child(bar)
+
+    win.open_btn = Gtk.Button.new_from_icon_name("document-open-symbolic")
+    win.open_btn.add_css_class("osd")
+    win.open_btn.add_css_class("sadeem-osd-btn")
+    win.open_btn.set_tooltip_text(t("open_file"))
+    win.open_btn.connect("clicked", lambda *_: win.prompt_open_file())
+    bar.append(win.open_btn)
+
+    win.playlist_toggle_btn = Gtk.ToggleButton()
+    win.playlist_toggle_btn.set_icon_name("view-list-symbolic")
+    win.playlist_toggle_btn.add_css_class("osd")
+    win.playlist_toggle_btn.add_css_class("sadeem-osd-btn")
+    win.playlist_toggle_btn.set_tooltip_text(f"{t('playlist')} (P)")
+    win.playlist_toggle_btn.connect("toggled", win._on_playlist_toggled)
+    bar.append(win.playlist_toggle_btn)
+
+    win.title_label = Gtk.Label(label=format_isolated(t("app_title")))
+    win.title_label.add_css_class("sadeem-video-title")
+    win.title_label.set_hexpand(True)
+    win.title_label.set_halign(Gtk.Align.CENTER)
+    win.title_label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+    win.title_label.set_single_line_mode(True)
+    bar.append(win.title_label)
+
+    win.edit_btn = Gtk.Button()
+    edit_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    edit_box.append(Gtk.Image.new_from_icon_name("document-edit-symbolic"))
+    edit_box.append(Gtk.Label(label=t("edit_video")))
+    win.edit_btn.set_child(edit_box)
+    win.edit_btn.add_css_class("osd")
+    win.edit_btn.add_css_class("sadeem-osd-btn")
+    win.edit_btn.set_tooltip_text(t("edit_video"))
+    win.edit_btn.set_sensitive(False)
+    win.edit_btn.connect("clicked", win._on_edit_video_clicked)
+    bar.append(win.edit_btn)
+
+    win.info_btn = Gtk.Button.new_from_icon_name("info-outline-symbolic")
+    win.info_btn.add_css_class("osd")
+    win.info_btn.add_css_class("sadeem-osd-btn")
+    win.info_btn.set_tooltip_text(f"{t('media_info')} (I)")
+    win.info_btn.connect("clicked", lambda *_: win.show_media_info_dialog())
+    bar.append(win.info_btn)
+
+    win_controls = Gtk.WindowControls.new(Gtk.PackType.END)
+    bar.append(win_controls)
+
+    win._attach_hud_motion(bar)
+    return handle
+
+
+def build_bottom_dock(win) -> Gtk.Widget:
+    capsule = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    capsule.add_css_class("sadeem-hud-capsule")
+
+    win.progress_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    win.progress_row.set_direction(Gtk.TextDirection.LTR)
+
+    win.time_pos_label = Gtk.Label(label="00:00")
+    win.time_pos_label.set_direction(Gtk.TextDirection.LTR)
+    win.time_pos_label.add_css_class("sadeem-time-label")
+    win.progress_row.append(win.time_pos_label)
+
+    win.seek_adj = Gtk.Adjustment(value=0.0, lower=0.0, upper=1.0, step_increment=1.0, page_increment=10.0)
+    win.seek_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=win.seek_adj)
+    win.seek_scale.set_direction(Gtk.TextDirection.LTR)
+    win.seek_scale.set_draw_value(False)
+    win.seek_scale.set_hexpand(True)
+    win.seek_scale.add_css_class("sadeem-seek-scale")
+    win.seek_scale.connect("change-value", win._on_seek_change_value)
+    seek_drag = Gtk.GestureClick()
+    seek_drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    seek_drag.set_button(Gdk.BUTTON_PRIMARY)
+    seek_drag.connect("pressed", win._on_seek_drag_begin)
+    seek_drag.connect("released", win._on_seek_drag_end)
+    seek_drag.connect("cancel", win._on_seek_drag_end)
+    win.seek_scale.add_controller(seek_drag)
+    win._build_seek_thumbnail_popover()
+    win.progress_row.append(win.seek_scale)
+
+    win.time_dur_label = Gtk.Label(label="00:00")
+    win.time_dur_label.set_direction(Gtk.TextDirection.LTR)
+    win.time_dur_label.add_css_class("sadeem-time-label")
+    win.progress_row.append(win.time_dur_label)
+
+    capsule.append(win.progress_row)
+
+    controls = Gtk.CenterBox()
+
+    vol_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+    vol_box.set_direction(Gtk.TextDirection.LTR)
+    win.mute_btn = Gtk.Button.new_from_icon_name("audio-volume-high-symbolic")
+    win.mute_btn.add_css_class("flat")
+    win.mute_btn.add_css_class("sadeem-hud-btn")
+    win.mute_btn.set_tooltip_text(f"{t('mute')} (M)")
+    win.mute_btn.connect("clicked", lambda *_: win.toggle_mute())
+    vol_box.append(win.mute_btn)
+
+    win.vol_adj = Gtk.Adjustment(value=100.0, lower=0.0, upper=200.0, step_increment=5.0, page_increment=15.0)
+    win.volume_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=win.vol_adj)
+    win.volume_scale.set_direction(Gtk.TextDirection.LTR)
+    win.volume_scale.set_draw_value(False)
+    win.volume_scale.set_size_request(95, -1)
+    win.volume_scale.add_css_class("sadeem-vol-scale")
+    win.volume_scale.connect("value-changed", win._on_volume_slider_changed)
+    vol_box.append(win.volume_scale)
+    controls.set_start_widget(vol_box)
+
+    win.transport_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    win.transport_box.set_direction(Gtk.TextDirection.LTR)
+
+    win.prev_btn = Gtk.Button.new_from_icon_name("media-skip-backward-symbolic")
+    win.prev_btn.add_css_class("flat")
+    win.prev_btn.add_css_class("sadeem-hud-btn")
+    win.prev_btn.set_tooltip_text(f"{t('previous')} (PageUp)")
+    win.prev_btn.connect("clicked", lambda *_: win.play_previous())
+    win.transport_box.append(win.prev_btn)
+
+    win.skip_back_btn = Gtk.Button.new_from_icon_name("media-seek-backward-symbolic")
+    win.skip_back_btn.add_css_class("flat")
+    win.skip_back_btn.add_css_class("sadeem-hud-btn")
+    win.skip_back_btn.set_tooltip_text(t("osd_seek_back", s=10))
+    win.skip_back_btn.connect("clicked", lambda *_: win.seek_relative(-10.0))
+    win.transport_box.append(win.skip_back_btn)
+
+    win.play_btn = Gtk.Button.new_from_icon_name("media-playback-start-symbolic")
+    win.play_btn.add_css_class("sadeem-play-btn")
+    win.play_btn.set_tooltip_text(f"{t('play')} / {t('pause')} (Space)")
+    win.play_btn.connect("clicked", lambda *_: win.toggle_play_pause())
+    win.transport_box.append(win.play_btn)
+
+    win.skip_fwd_btn = Gtk.Button.new_from_icon_name("media-seek-forward-symbolic")
+    win.skip_fwd_btn.add_css_class("flat")
+    win.skip_fwd_btn.add_css_class("sadeem-hud-btn")
+    win.skip_fwd_btn.set_tooltip_text(t("osd_seek_fwd", s=10))
+    win.skip_fwd_btn.connect("clicked", lambda *_: win.seek_relative(10.0))
+    win.transport_box.append(win.skip_fwd_btn)
+
+    win.next_btn = Gtk.Button.new_from_icon_name("media-skip-forward-symbolic")
+    win.next_btn.add_css_class("flat")
+    win.next_btn.add_css_class("sadeem-hud-btn")
+    win.next_btn.set_tooltip_text(f"{t('next')} (PageDown)")
+    win.next_btn.connect("clicked", lambda *_: win.play_next())
+    win.transport_box.append(win.next_btn)
+
+    controls.set_center_widget(win.transport_box)
+
+    tools_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+
+    win.tracks_btn = Gtk.MenuButton()
+    win.tracks_btn.set_has_frame(False)
+    win.tracks_btn.set_icon_name("media-view-subtitles-symbolic")
+    win.tracks_btn.add_css_class("flat")
+    win.tracks_btn.add_css_class("sadeem-hud-btn")
+    win.tracks_btn.set_tooltip_text(t("tracks_btn"))
+    win.tracks_popover = build_tracks_popover(win)
+    win.tracks_btn.set_popover(win.tracks_popover)
+    tools_box.append(win.tracks_btn)
+
+    win.settings_btn = Gtk.MenuButton()
+    win.settings_btn.set_has_frame(False)
+    win.settings_btn.set_icon_name("emblem-system-symbolic")
+    win.settings_btn.add_css_class("flat")
+    win.settings_btn.add_css_class("sadeem-hud-btn")
+    win.settings_btn.set_tooltip_text(t("settings"))
+    win.settings_popover = build_settings_popover(win)
+    win.settings_btn.set_popover(win.settings_popover)
+    tools_box.append(win.settings_btn)
+
+    win.fs_btn = Gtk.Button.new_from_icon_name("view-fullscreen-symbolic")
+    win.fs_btn.add_css_class("flat")
+    win.fs_btn.add_css_class("sadeem-hud-btn")
+    win.fs_btn.set_tooltip_text(f"{t('fullscreen')} (F / F11)")
+    win.fs_btn.connect("clicked", lambda *_: win.toggle_fullscreen())
+    tools_box.append(win.fs_btn)
+
+    controls.set_end_widget(tools_box)
+
+    capsule.append(controls)
+    win._attach_hud_motion(capsule)
+    return capsule

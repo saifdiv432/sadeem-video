@@ -507,8 +507,9 @@ class MpvEngine:
             )(gl_get_int_ptr)
 
         def _on_mpv_update(_cb_ctx):
-            if self._alive and self._on_render_update is not None:
-                self._on_render_update()
+            cb = self._on_render_update
+            if self._alive and cb is not None:
+                cb()
 
         self._render_update_cb = RENDER_UPDATE_CB(_on_mpv_update)
         self._lib.mpv_render_context_set_update_callback(

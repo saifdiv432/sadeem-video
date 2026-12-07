@@ -6,6 +6,7 @@ playback state (~/.config/sadeem-video/state.json) for Sadeem Video.
 """
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -219,6 +220,14 @@ class StateStore:
     RESUME_TAIL_MARGIN = 30.0
     RESUME_MODES = ("ask", "auto", "never")
 
+    @staticmethod
+    def _safe_float(value: Any, default: float = 0.0) -> float:
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return default
+        return num if math.isfinite(num) else default
+
     def __init__(self, state_path: Optional[str] = None) -> None:
         if state_path is None:
             cfg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
@@ -277,17 +286,21 @@ class StateStore:
                 os.makedirs(parent, exist_ok=True)
             # Keep newest MAX_POSITIONS entries
             positions = self.data.get("positions", {})
-            if len(positions) > self.MAX_POSITIONS:
+            if isinstance(positions, dict) and len(positions) > self.MAX_POSITIONS:
                 sorted_items = sorted(
                     positions.items(),
-                    key=lambda kv: float(kv[1].get("updated", 0.0)) if isinstance(kv[1], dict) else 0.0,
+                    key=lambda kv: self._safe_float(kv[1].get("updated", 0.0), 0.0) if isinstance(kv[1], dict) else 0.0,
                     reverse=True,
                 )[: self.MAX_POSITIONS]
                 self.data["positions"] = dict(sorted_items)
             recent = self.data.get("recent_files", [])
             if isinstance(recent, list):
-                recent.sort(key=lambda it: float(it.get("last_watched", 0.0)), reverse=True)
-                self.data["recent_files"] = recent[: self.MAX_RECENT_FILES]
+                valid_recent = [
+                    it for it in recent
+                    if isinstance(it, dict) and isinstance(it.get("path"), str)
+                ]
+                valid_recent.sort(key=lambda it: self._safe_float(it.get("last_watched", 0.0), 0.0), reverse=True)
+                self.data["recent_files"] = valid_recent[: self.MAX_RECENT_FILES]
             with tempfile.NamedTemporaryFile(
                 mode="w",
                 encoding="utf-8",
@@ -324,8 +337,8 @@ class StateStore:
         now = round(time.time(), 2)
         recent = self.data.setdefault("recent_files", [])
         existing = next((it for it in recent if isinstance(it, dict) and it.get("path") == norm), None)
-        clean_pos = round(max(0.0, float(pos)), 2)
-        clean_dur = round(max(0.0, float(duration)), 2)
+        clean_pos = round(max(0.0, self._safe_float(pos, 0.0)), 2)
+        clean_dur = round(max(0.0, self._safe_float(duration, 0.0)), 2)
         if existing is not None:
             if clean_dur > 0.0:
                 existing["duration"] = clean_dur
@@ -340,12 +353,13 @@ class StateStore:
                 0,
                 {
                     "path": norm,
-                    "pos": round(max(0.0, float(saved_pos)), 2),
+                    "pos": round(max(0.0, self._safe_float(saved_pos, 0.0)), 2),
                     "duration": clean_dur,
                     "last_watched": now,
                 },
             )
-        recent.sort(key=lambda it: float(it.get("last_watched", 0.0)), reverse=True)
+        recent[:] = [it for it in recent if isinstance(it, dict) and isinstance(it.get("path"), str)]
+        recent.sort(key=lambda it: self._safe_float(it.get("last_watched", 0.0), 0.0), reverse=True)
         self.data["recent_files"] = recent[: self.MAX_RECENT_FILES]
 
     def get_recent_files(self, existing_only: bool = True, limit: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -354,7 +368,7 @@ class StateStore:
             return []
         ordered = sorted(
             (it for it in recent if isinstance(it, dict) and it.get("path")),
-            key=lambda it: float(it.get("last_watched", 0.0)),
+            key=lambda it: self._safe_float(it.get("last_watched", 0.0), 0.0),
             reverse=True,
         )
         out: List[Dict[str, Any]] = []
@@ -376,8 +390,8 @@ class StateStore:
         entry = self.data.get("positions", {}).get(norm)
         if not isinstance(entry, dict):
             return 0.0
-        pos = float(entry.get("pos", 0.0))
-        dur = float(entry.get("duration", 0.0))
+        pos = self._safe_float(entry.get("pos", 0.0), 0.0)
+        dur = self._safe_float(entry.get("duration", 0.0), 0.0)
         if pos <= self.RESUME_MIN_POS:
             return 0.0
         if dur > 0.0 and pos >= (dur - self.RESUME_TAIL_MARGIN):

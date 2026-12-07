@@ -118,6 +118,10 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         self._resume_timer_id: int = 0
         self._click_timer_id: int = 0
         self._seek_guard_id: int = 0
+        self._seek_throttle_id: int = 0
+        self._seek_dragging: bool = False
+        self._last_seek_dispatch_ts: float = 0.0
+        self._pending_seek_target: Optional[float] = None
         self._seeking_from_ui: bool = False
         self._at_eof: bool = False
         self._updating_ui: bool = False
@@ -137,9 +141,9 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         self._audio_delay_val: float = 0.0
         self._sub_delay_val: float = 0.0
         self._sub_scale_val: float = 1.0
-        self._current_speed: float = float(self.state_store.get_setting("speed", 1.0))
-        self._loop_mode: str = str(self.state_store.get_setting("loop_mode", "off"))
-        self._resume_mode: str = str(self.state_store.get_setting("resume_mode", "ask"))
+        self._current_speed: float = playlist.StateStore._safe_float(self.state_store.get_setting("speed", 1.0), 1.0)
+        self._loop_mode: str = str(self.state_store.get_setting("loop_mode", "off") or "off")
+        self._resume_mode: str = str(self.state_store.get_setting("resume_mode", "ask") or "ask")
         self._pause_on_minimize: bool = bool(self.state_store.get_setting("pause_on_minimize", True))
         self._paused_by_minimize: bool = False
         self._inhibit_cookie: int = 0
@@ -147,10 +151,10 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         self._surface_state_handler_id: int = 0
         self._cached_chapters: list = []
         self._thumb_hover_ts: float = -1.0
-        self._audio_eq_preset: str = str(self.state_store.get_setting("audio_eq_preset", "normal"))
-        self._sub_pos_val: int = int(self.state_store.get_setting("sub_pos", 100))
-        self._sub_color_val: str = str(self.state_store.get_setting("sub_color", "#FFFFFF"))
-        self._sub_font_val: str = str(self.state_store.get_setting("sub_font", ""))
+        self._audio_eq_preset: str = str(self.state_store.get_setting("audio_eq_preset", "normal") or "normal")
+        self._sub_pos_val: int = max(70, min(100, int(playlist.StateStore._safe_float(self.state_store.get_setting("sub_pos", 100), 100.0))))
+        self._sub_color_val: str = str(self.state_store.get_setting("sub_color", "#FFFFFF") or "#FFFFFF")
+        self._sub_font_val: str = str(self.state_store.get_setting("sub_font", "") or "")
         self._current_aspect: str = "auto"
         self._current_rotation: int = 0
         self._video_zoom: float = 0.0
@@ -159,6 +163,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         self._awaiting_resume_path: Optional[str] = None
         self._last_saved_save_tick: float = 0.0
         self._pending_load_path: Optional[str] = None
+        self._pending_subtitles: List[str] = []
         self._destroyed: bool = False
         self._gl_redraw_lock = threading.Lock()
         self._gl_redraw_pending: bool = False
@@ -194,9 +199,9 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
             self.engine_error = str(exc)
 
     def _apply_saved_settings(self) -> None:
-        vol = float(self.state_store.get_setting("volume", 100.0))
+        vol = max(0.0, min(200.0, playlist.StateStore._safe_float(self.state_store.get_setting("volume", 100.0), 100.0)))
         muted = bool(self.state_store.get_setting("muted", False))
-        speed = float(self.state_store.get_setting("speed", 1.0))
+        speed = max(0.25, min(4.0, playlist.StateStore._safe_float(self.state_store.get_setting("speed", 1.0), 1.0)))
         sub_bidi = bool(self.state_store.get_setting("sub_bidi_compat", False))
         night_mode = bool(self.state_store.get_setting("audio_night_mode", False))
         sub_back_box = bool(self.state_store.get_setting("sub_back_box", False))
@@ -348,186 +353,10 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         self._refresh_welcome_recent()
 
     def _build_top_bar(self) -> Gtk.Widget:
-        handle = Gtk.WindowHandle()
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        bar.add_css_class("sadeem-hud-top")
-        handle.set_child(bar)
-
-        self.open_btn = Gtk.Button.new_from_icon_name("document-open-symbolic")
-        self.open_btn.add_css_class("osd")
-        self.open_btn.add_css_class("sadeem-osd-btn")
-        self.open_btn.set_tooltip_text(t("open_file"))
-        self.open_btn.connect("clicked", lambda *_: self.prompt_open_file())
-        bar.append(self.open_btn)
-
-        self.playlist_toggle_btn = Gtk.ToggleButton()
-        self.playlist_toggle_btn.set_icon_name("view-list-symbolic")
-        self.playlist_toggle_btn.add_css_class("osd")
-        self.playlist_toggle_btn.add_css_class("sadeem-osd-btn")
-        self.playlist_toggle_btn.set_tooltip_text(f"{t('playlist')} (P)")
-        self.playlist_toggle_btn.connect("toggled", self._on_playlist_toggled)
-        bar.append(self.playlist_toggle_btn)
-
-        self.title_label = Gtk.Label(label=format_isolated_filename(t("app_title")))
-        self.title_label.add_css_class("sadeem-video-title")
-        self.title_label.set_hexpand(True)
-        self.title_label.set_halign(Gtk.Align.CENTER)
-        self.title_label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
-        self.title_label.set_single_line_mode(True)
-        bar.append(self.title_label)
-
-        self.edit_btn = Gtk.Button()
-        edit_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        edit_box.append(Gtk.Image.new_from_icon_name("document-edit-symbolic"))
-        edit_box.append(Gtk.Label(label=t("edit_video")))
-        self.edit_btn.set_child(edit_box)
-        self.edit_btn.add_css_class("osd")
-        self.edit_btn.add_css_class("sadeem-osd-btn")
-        self.edit_btn.set_tooltip_text(t("edit_video"))
-        self.edit_btn.set_sensitive(False)
-        self.edit_btn.connect("clicked", self._on_edit_video_clicked)
-        bar.append(self.edit_btn)
-
-        self.info_btn = Gtk.Button.new_from_icon_name("info-outline-symbolic")
-        self.info_btn.add_css_class("osd")
-        self.info_btn.add_css_class("sadeem-osd-btn")
-        self.info_btn.set_tooltip_text(f"{t('media_info')} (I)")
-        self.info_btn.connect("clicked", lambda *_: self.show_media_info_dialog())
-        bar.append(self.info_btn)
-
-        win_controls = Gtk.WindowControls.new(Gtk.PackType.END)
-        bar.append(win_controls)
-
-        self._attach_hud_motion(bar)
-        return handle
+        return popovers.build_top_bar(self)
 
     def _build_bottom_dock(self) -> Gtk.Widget:
-        capsule = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        capsule.add_css_class("sadeem-hud-capsule")
-
-        # Top row inside capsule: strictly LTR [current_time] [Seek Scale] [duration]
-        self.progress_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.progress_row.set_direction(Gtk.TextDirection.LTR)
-
-        self.time_pos_label = Gtk.Label(label="00:00")
-        self.time_pos_label.set_direction(Gtk.TextDirection.LTR)
-        self.time_pos_label.add_css_class("sadeem-time-label")
-        self.progress_row.append(self.time_pos_label)
-
-        self.seek_adj = Gtk.Adjustment(value=0.0, lower=0.0, upper=1.0, step_increment=1.0, page_increment=10.0)
-        self.seek_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.seek_adj)
-        self.seek_scale.set_direction(Gtk.TextDirection.LTR)
-        self.seek_scale.set_draw_value(False)
-        self.seek_scale.set_hexpand(True)
-        self.seek_scale.add_css_class("sadeem-seek-scale")
-        self.seek_scale.connect("change-value", self._on_seek_change_value)
-        self._build_seek_thumbnail_popover()
-        self.progress_row.append(self.seek_scale)
-
-        self.time_dur_label = Gtk.Label(label="00:00")
-        self.time_dur_label.set_direction(Gtk.TextDirection.LTR)
-        self.time_dur_label.add_css_class("sadeem-time-label")
-        self.progress_row.append(self.time_dur_label)
-
-        capsule.append(self.progress_row)
-
-        # Bottom balanced 3-part Gtk.CenterBox (Volume 200% | LTR Transport | Tools)
-        controls = Gtk.CenterBox()
-
-        vol_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        vol_box.set_direction(Gtk.TextDirection.LTR)
-        self.mute_btn = Gtk.Button.new_from_icon_name("audio-volume-high-symbolic")
-        self.mute_btn.add_css_class("flat")
-        self.mute_btn.add_css_class("sadeem-hud-btn")
-        self.mute_btn.set_tooltip_text(f"{t('mute')} (M)")
-        self.mute_btn.connect("clicked", lambda *_: self.toggle_mute())
-        vol_box.append(self.mute_btn)
-
-        self.vol_adj = Gtk.Adjustment(value=100.0, lower=0.0, upper=200.0, step_increment=5.0, page_increment=15.0)
-        self.volume_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.vol_adj)
-        self.volume_scale.set_direction(Gtk.TextDirection.LTR)
-        self.volume_scale.set_draw_value(False)
-        self.volume_scale.set_size_request(95, -1)
-        self.volume_scale.add_css_class("sadeem-vol-scale")
-        self.volume_scale.connect("value-changed", self._on_volume_slider_changed)
-        vol_box.append(self.volume_scale)
-        controls.set_start_widget(vol_box)
-
-        # Center widget: Fixed-LTR Transport ([Prev] [-10s] [Play/Pause] [+10s] [Next])
-        self.transport_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.transport_box.set_direction(Gtk.TextDirection.LTR)
-
-        self.prev_btn = Gtk.Button.new_from_icon_name("media-skip-backward-symbolic")
-        self.prev_btn.add_css_class("flat")
-        self.prev_btn.add_css_class("sadeem-hud-btn")
-        self.prev_btn.set_tooltip_text(f"{t('previous')} (PageUp)")
-        self.prev_btn.connect("clicked", lambda *_: self.play_previous())
-        self.transport_box.append(self.prev_btn)
-
-        self.skip_back_btn = Gtk.Button.new_from_icon_name("media-seek-backward-symbolic")
-        self.skip_back_btn.add_css_class("flat")
-        self.skip_back_btn.add_css_class("sadeem-hud-btn")
-        self.skip_back_btn.set_tooltip_text(t("osd_seek_back", s=10))
-        self.skip_back_btn.connect("clicked", lambda *_: self.seek_relative(-10.0))
-        self.transport_box.append(self.skip_back_btn)
-
-        self.play_btn = Gtk.Button.new_from_icon_name("media-playback-start-symbolic")
-        self.play_btn.add_css_class("sadeem-play-btn")
-        self.play_btn.set_tooltip_text(f"{t('play')} / {t('pause')} (Space)")
-        self.play_btn.connect("clicked", lambda *_: self.toggle_play_pause())
-        self.transport_box.append(self.play_btn)
-
-        self.skip_fwd_btn = Gtk.Button.new_from_icon_name("media-seek-forward-symbolic")
-        self.skip_fwd_btn.add_css_class("flat")
-        self.skip_fwd_btn.add_css_class("sadeem-hud-btn")
-        self.skip_fwd_btn.set_tooltip_text(t("osd_seek_fwd", s=10))
-        self.skip_fwd_btn.connect("clicked", lambda *_: self.seek_relative(10.0))
-        self.transport_box.append(self.skip_fwd_btn)
-
-        self.next_btn = Gtk.Button.new_from_icon_name("media-skip-forward-symbolic")
-        self.next_btn.add_css_class("flat")
-        self.next_btn.add_css_class("sadeem-hud-btn")
-        self.next_btn.set_tooltip_text(f"{t('next')} (PageDown)")
-        self.next_btn.connect("clicked", lambda *_: self.play_next())
-        self.transport_box.append(self.next_btn)
-
-        controls.set_center_widget(self.transport_box)
-
-        # End widget: Tracks Popover + Settings Popover + Fullscreen
-        tools_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-
-        self.tracks_btn = Gtk.MenuButton()
-        self.tracks_btn.set_has_frame(False)
-        self.tracks_btn.set_icon_name("media-view-subtitles-symbolic")
-        self.tracks_btn.add_css_class("flat")
-        self.tracks_btn.add_css_class("sadeem-hud-btn")
-        self.tracks_btn.set_tooltip_text(t("tracks_btn"))
-        self.tracks_popover = popovers.build_tracks_popover(self)
-        self.tracks_btn.set_popover(self.tracks_popover)
-        tools_box.append(self.tracks_btn)
-
-        self.settings_btn = Gtk.MenuButton()
-        self.settings_btn.set_has_frame(False)
-        self.settings_btn.set_icon_name("emblem-system-symbolic")
-        self.settings_btn.add_css_class("flat")
-        self.settings_btn.add_css_class("sadeem-hud-btn")
-        self.settings_btn.set_tooltip_text(t("settings"))
-        self.settings_popover = popovers.build_settings_popover(self)
-        self.settings_btn.set_popover(self.settings_popover)
-        tools_box.append(self.settings_btn)
-
-        self.fs_btn = Gtk.Button.new_from_icon_name("view-fullscreen-symbolic")
-        self.fs_btn.add_css_class("flat")
-        self.fs_btn.add_css_class("sadeem-hud-btn")
-        self.fs_btn.set_tooltip_text(f"{t('fullscreen')} (F / F11)")
-        self.fs_btn.connect("clicked", lambda *_: self.toggle_fullscreen())
-        tools_box.append(self.fs_btn)
-
-        controls.set_end_widget(tools_box)
-
-        capsule.append(controls)
-        self._attach_hud_motion(capsule)
-        return capsule
+        return popovers.build_bottom_dock(self)
 
     def _register_popover_tracking(self, popover: Gtk.Popover) -> None:
         def _on_show(*_):
@@ -741,6 +570,12 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
                         self.state_store.record_recent(cur, duration=dur, preserve_pos=True)
                     else:
                         self.state_store.record_recent(cur, self.engine.get_time_pos(), dur)
+                if self._pending_subtitles and self.engine.is_initialized:
+                    pending_subs = list(self._pending_subtitles)
+                    self._pending_subtitles.clear()
+                    for sp in pending_subs:
+                        self.engine.add_subtitle(sp)
+                    self._show_osd(t("sub_added"))
                 paused = self.engine.is_paused()
                 self._sync_play_pause_state(paused, trigger_hud=True)
                 self.mpris_service.emit_properties_changed(("Metadata", "PlaybackStatus", "CanSeek"))
@@ -865,27 +700,34 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
             elif os.path.isfile(abs_p):
                 video_paths.append(abs_p)
 
+        opened_new_media = False
         if len(video_paths) == 1:
             selected = self.playlist_mgr.load_with_siblings(video_paths[0])
             self._refresh_playlist_ui()
             if selected:
+                opened_new_media = True
                 self.play_path(selected)
         elif len(video_paths) > 1:
             self.playlist_mgr.clear()
             self.playlist_mgr.add_files(video_paths, select_first_added=True)
             self._refresh_playlist_ui()
             if self.playlist_mgr.current_path:
+                opened_new_media = True
                 self.play_path(self.playlist_mgr.current_path)
         elif urls:
-            self.open_url(urls[0])
+            opened_new_media = self.open_url(urls[0])
 
-        if self.playlist_mgr.current_path and sub_paths:
-            for sp in sub_paths:
-                if self.engine.is_initialized:
-                    self.engine.add_subtitle(sp)
-                    self._show_osd(t("sub_added"))
+        if sub_paths and self.playlist_mgr.current_path:
+            if opened_new_media:
+                self._pending_subtitles = list(sub_paths)
+            else:
+                for sp in sub_paths:
+                    if self.engine.is_initialized:
+                        self.engine.add_subtitle(sp)
+                        self._show_osd(t("sub_added"))
 
     def _prepare_media_switch(self, next_target: Optional[str] = None, keep_thumbs_for: Optional[str] = None) -> None:
+        self._pending_subtitles = []
         prev = self.playlist_mgr.current_path
         if prev and prev != next_target and self.engine.is_initialized and not self._is_awaiting_resume(prev):
             dur = self.engine.get_duration()
@@ -1306,13 +1148,25 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         if not self.engine.is_initialized or not self.playlist_mgr.current_path:
             return
         folder = get_screenshots_dir()
-        os.makedirs(folder, exist_ok=True)
-        stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError:
+            self._show_osd(t("err_screenshot"))
+            return
+        now_s = time.time()
+        ms = int(round((now_s % 1.0) * 1000)) % 1000
+        stamp = f"{time.strftime('%Y-%m-%d_%H-%M-%S', time.localtime(now_s))}_{ms:03d}"
         prefix = i18n.t("filename_screenshot_prefix") or "video_snapshot"
         out_path = os.path.join(folder, f"{prefix}_{stamp}.png")
+        idx = 1
+        while os.path.exists(out_path):
+            out_path = os.path.join(folder, f"{prefix}_{stamp}_{idx}.png")
+            idx += 1
         rc = self.engine.take_screenshot(out_path)
         if rc >= 0:
             self._show_osd(t("osd_screenshot_saved", name=os.path.basename(out_path)))
+        else:
+            self._show_osd(t("err_screenshot"))
 
     # -----------------------------------------------------------------------
     # Fullscreen (strictly zero size/maximize geometry mutations) & Mini Player
@@ -1602,7 +1456,32 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
     # -----------------------------------------------------------------------
     # UI Signal Callbacks & File Dialogs
     # -----------------------------------------------------------------------
+    def _on_seek_drag_begin(self, *_args) -> None:
+        self._seek_dragging = True
+        self._seeking_from_ui = True
+
+    def _on_seek_drag_end(self, *_args) -> None:
+        self._seek_dragging = False
+        self._flush_pending_seek()
+        if self._seek_guard_id:
+            try:
+                GLib.source_remove(self._seek_guard_id)
+            except Exception:
+                pass
+        self._seek_guard_id = GLib.timeout_add(180, self._clear_seeking_guard)
+
+    def _flush_pending_seek(self) -> bool:
+        self._seek_throttle_id = 0
+        target = self._pending_seek_target
+        self._pending_seek_target = None
+        if not self._destroyed and target is not None and self.engine.is_initialized:
+            self._last_seek_dispatch_ts = time.monotonic()
+            self.engine.seek_absolute(target)
+        return False
+
     def _clear_seeking_guard(self) -> bool:
+        if self._seek_dragging:
+            return True
         self._seek_guard_id = 0
         self._seeking_from_ui = False
         return False
@@ -1615,14 +1494,27 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         dur = max(0.0, float(self.engine.get_duration() or self.seek_adj.get_upper() or 0.0))
         clamped = max(0.0, min(float(value), dur)) if dur > 0.0 else max(0.0, float(value))
         self._seeking_from_ui = True
+        self.time_pos_label.set_text(format_time(clamped))
+        now = time.monotonic()
+        if not self._seek_dragging or (now - self._last_seek_dispatch_ts) >= 0.07:
+            if self._seek_throttle_id:
+                try:
+                    GLib.source_remove(self._seek_throttle_id)
+                except Exception:
+                    pass
+                self._seek_throttle_id = 0
+            self._pending_seek_target = None
+            self._last_seek_dispatch_ts = now
+            self.engine.seek_absolute(clamped)
+        else:
+            self._pending_seek_target = clamped
+            if not self._seek_throttle_id:
+                self._seek_throttle_id = GLib.timeout_add(70, self._flush_pending_seek)
         if self._seek_guard_id:
             try:
                 GLib.source_remove(self._seek_guard_id)
             except Exception:
                 pass
-            self._seek_guard_id = 0
-        self.engine.seek_absolute(clamped)
-        self.time_pos_label.set_text(format_time(clamped))
         self._seek_guard_id = GLib.timeout_add(180, self._clear_seeking_guard)
         self._reveal_hud(auto_hide=True)
         return False
@@ -1680,11 +1572,22 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         return False
 
     def _on_edit_video_clicked(self, _btn) -> None:
-        if self.playlist_mgr.current_path:
-            if self.engine.is_initialized and not self.engine.is_paused():
-                self.engine.set_paused(True)
-                self._sync_play_pause_state(True, trigger_hud=True)
-            launch_video_editor(self.playlist_mgr.current_path)
+        if not self.playlist_mgr.current_path:
+            return
+        if not shutil.which("sadeem-video-editor"):
+            msg = t("err_editor_missing")
+            if hasattr(self, "toast_overlay"):
+                self.toast_overlay.add_toast(Adw.Toast.new(msg))
+            self._show_osd(msg)
+            return
+        if self.engine.is_initialized and not self.engine.is_paused():
+            self.engine.set_paused(True)
+            self._sync_play_pause_state(True, trigger_hud=True)
+        if not launch_video_editor(self.playlist_mgr.current_path):
+            msg = t("err_editor_missing")
+            if hasattr(self, "toast_overlay"):
+                self.toast_overlay.add_toast(Adw.Toast.new(msg))
+            self._show_osd(msg)
 
     def prompt_open_file(self, add_to_playlist: bool = False) -> None:
         popovers.prompt_open_file(self, add_to_playlist=add_to_playlist)
@@ -1699,12 +1602,16 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         return popovers.build_media_info_page(self)
 
     def show_media_info_dialog(self):
+        if hasattr(self, "get_visible_dialog") and self.get_visible_dialog() is not None:
+            return self.get_visible_dialog()
         return popovers.present_adw_dialog(self, t("media_info"), self.build_media_info_page(), width=440, height=520)
 
     def build_shortcuts_page(self) -> Gtk.Widget:
         return popovers.build_shortcuts_page()
 
     def show_shortcuts_dialog(self):
+        if hasattr(self, "get_visible_dialog") and self.get_visible_dialog() is not None:
+            return self.get_visible_dialog()
         return popovers.present_adw_dialog(self, t("shortcuts_title"), self.build_shortcuts_page(), width=500, height=560)
 
     # -----------------------------------------------------------------------
@@ -1767,6 +1674,9 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
             if keyval in (Gdk.KEY_u, Gdk.KEY_U):
                 self.prompt_open_url()
                 return True
+            if keyval in (Gdk.KEY_q, Gdk.KEY_Q, Gdk.KEY_w, Gdk.KEY_W):
+                self.close()
+                return True
         if not ctrl and not super_mod and alt and keyval in (Gdk.KEY_m, Gdk.KEY_M):
             self.toggle_mini_mode()
             return True
@@ -1819,7 +1729,7 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
 
-        for attr in ("_poll_id", "_hide_hud_id", "_osd_hide_id", "_resume_timer_id", "_click_timer_id", "_seek_guard_id"):
+        for attr in ("_poll_id", "_hide_hud_id", "_osd_hide_id", "_resume_timer_id", "_click_timer_id", "_seek_guard_id", "_seek_throttle_id"):
             sid = getattr(self, attr, 0)
             if sid:
                 try:
