@@ -11,20 +11,22 @@ SUPPORTED_LANGUAGES = ("ar", "en", "fr", "es", "de", "tr", "ru", "pt", "it", "zh
 
 
 def detect_lang() -> str:
+    saw_env = False
     for var in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
         val = os.environ.get(var, "")
         if val:
+            saw_env = True
             code = val.split(":")[0].split(".")[0].split("_")[0].split("@")[0].lower()
             if code in SUPPORTED_LANGUAGES:
                 return code
-    return "ar"
+    return "en" if saw_env else "ar"
 
 
 LANG = detect_lang()
 
 
 def is_rtl(lang: str = None) -> bool:
-    return (lang or LANG) == "ar"
+    return (lang or LANG) in ("ar", "ur", "fa", "he")
 
 
 STRINGS = {

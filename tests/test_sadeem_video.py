@@ -243,7 +243,7 @@ class TestSadeemVideo(unittest.TestCase):
         self.assertEqual(fake.options["hwdec"], "auto-copy")
         self.assertEqual(fake.options["keep-open"], "yes")
         self.assertEqual(fake.options["sub-auto"], "fuzzy")
-        self.assertEqual(fake.options["sub-codepage"], "auto")
+        self.assertEqual(fake.options["sub-codepage"], "utf-8:cp1256")
         self.assertEqual(fake.options["sub-vsfilter-bidi-compat"], "no")
         self.assertEqual(fake.options["sub-margin-y"], "34")
         self.assertEqual(fake.options["sub-border-size"], "2.5")

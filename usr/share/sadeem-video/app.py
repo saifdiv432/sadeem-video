@@ -538,6 +538,12 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
             return False
         if self.engine.is_initialized:
             self.engine.drain_events(self._handle_mpv_event)
+            # Throttle UI sync while idle/paused to avoid unnecessary CPU wakeups
+            is_idle = not bool(self.playlist_mgr.current_path) or bool(getattr(self, "_is_paused", False))
+            if is_idle:
+                self._idle_tick_div = (getattr(self, "_idle_tick_div", 0) + 1) % 7
+                if self._idle_tick_div != 0:
+                    return True
             self._sync_playback_ui()
         return True
 
@@ -1765,6 +1771,10 @@ class SadeemVideoApp(Adw.Application):
 
     def do_startup(self) -> None:
         Adw.Application.do_startup(self)
+        # Synchronize GTK layout direction with detected app language
+        Gtk.Widget.set_default_direction(
+            Gtk.TextDirection.RTL if i18n.is_rtl() else Gtk.TextDirection.LTR
+        )
         # Mandatory after gtk_init/Adw startup so libmpv receives LC_NUMERIC=C
         try:
             locale.setlocale(locale.LC_NUMERIC, "C")
@@ -1812,6 +1822,7 @@ class SadeemVideoApp(Adw.Application):
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    GLib.set_prgname(APP_ID)
     app = SadeemVideoApp()
     return app.run(argv if argv is not None else sys.argv)
 

@@ -348,7 +348,7 @@ class MpvEngine:
         "hwdec": "auto-copy",
         "keep-open": "yes",
         "sub-auto": "fuzzy",
-        "sub-codepage": "auto",
+        "sub-codepage": "utf-8:cp1256",
         "sub-vsfilter-bidi-compat": "no",
         "sub-margin-y": "34",
         "sub-border-size": "2.5",

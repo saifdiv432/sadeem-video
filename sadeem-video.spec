@@ -1,5 +1,5 @@
 Name:           sadeem-video
-Version:        %{?pkg_version}%{!?pkg_version:1.0.2}
+Version:        %{?pkg_version}%{!?pkg_version:1.0.3}
 Release:        1
 Summary:        Sadeem Video — GTK4 + Libadwaita Cinema Video Player powered by libmpv
 License:        GPL-3.0-or-later
@@ -14,6 +14,8 @@ Requires:       libadwaita
 Requires:       mpv-libs
 Requires:       hicolor-icon-theme
 Recommends:     (ffmpeg or ffmpeg-free)
+Recommends:     amiri-fonts
+Recommends:     vazirmatn-fonts
 
 %description
 Sadeem Video (فيديو سديم) is a fast, native GTK4 and Libadwaita video player
