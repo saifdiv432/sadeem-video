@@ -1,5 +1,5 @@
 Name:           sadeem-video
-Version:        %{?pkg_version}%{!?pkg_version:1.0.3}
+Version:        %{?pkg_version}%{!?pkg_version:1.0.4}
 Release:        1
 Summary:        Sadeem Video — GTK4 + Libadwaita Cinema Video Player powered by libmpv
 License:        GPL-3.0-or-later

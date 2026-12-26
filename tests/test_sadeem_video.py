@@ -217,12 +217,14 @@ class TestSadeemVideo(unittest.TestCase):
         self.assertEqual(reloaded.get_setting("speed"), 1.5)
         self.assertEqual(reloaded.get_setting("loop_mode"), "playlist")
 
-    def test_i18n_ten_languages_complete(self):
-        self.assertEqual(
-            video_i18n.SUPPORTED_LANGUAGES,
-            ("ar", "en", "fr", "es", "de", "tr", "ru", "pt", "it", "zh"),
+    def test_i18n_eighteen_languages_complete(self):
+        expected_langs = (
+            "en", "ar", "fr", "es", "de", "tr", "ru", "pt", "it", "zh",
+            "hi", "ur", "ms", "id", "fa", "ps", "uz", "tk",
         )
-        base_keys = set(video_i18n.STRINGS["ar"].keys())
+        self.assertEqual(video_i18n.SUPPORTED_LANGUAGES, expected_langs)
+        self.assertEqual(set(video_i18n.STRINGS.keys()), set(expected_langs))
+        base_keys = set(video_i18n.STRINGS["en"].keys())
         self.assertGreaterEqual(len(base_keys), 50)
         for lang in video_i18n.SUPPORTED_LANGUAGES:
             table = video_i18n.STRINGS[lang]
@@ -230,9 +232,44 @@ class TestSadeemVideo(unittest.TestCase):
             for k, val in table.items():
                 self.assertTrue(isinstance(val, str) and len(val.strip()) > 0, f"Empty {lang}.{k}")
             # Verify formatted keys don't raise
+            self.assertTrue(table["track_untitled"].format(id=1))
             self.assertTrue(table["osd_volume"].format(v=100))
+            self.assertTrue(table["osd_unmuted"].format(v=80))
             self.assertTrue(table["osd_speed"].format(v=1.25))
+            self.assertTrue(table["osd_seek_fwd"].format(s=5))
+            self.assertTrue(table["osd_seek_back"].format(s=5))
+            self.assertTrue(table["osd_screenshot_saved"].format(name="snap.png"))
+            self.assertTrue(table["osd_audio_next"].format(name="English"))
+            self.assertTrue(table["osd_ab_a"].format(t="00:10"))
+            self.assertTrue(table["resume_banner_msg"].format(t="01:20"))
+            self.assertTrue(table["osd_resumed_at"].format(t="01:20"))
             self.assertTrue(table["playlist_count"].format(n=3))
+
+        # Locale detection aliases, fallback & RTL checks
+        for env_val, expected in (
+            ("prs_AF.UTF-8", "fa"),
+            ("fa_AF.UTF-8", "fa"),
+            ("ps_AF.UTF-8", "ps"),
+            ("hi_IN.UTF-8", "hi"),
+            ("ur_PK.UTF-8", "ur"),
+            ("ms_MY.UTF-8", "ms"),
+            ("id_ID.UTF-8", "id"),
+            ("uz_UZ.UTF-8", "uz"),
+            ("tk_TM.UTF-8", "tk"),
+            ("ja_JP.UTF-8", "en"),
+        ):
+            with mock.patch.dict(os.environ, {"LANG": env_val}, clear=True), \
+                 mock.patch("i18n.locale.getlocale", return_value=(None, None)):
+                self.assertEqual(video_i18n.detect_lang(), expected, f"Failed for {env_val}")
+
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch("i18n.locale.getlocale", return_value=(None, None)):
+            self.assertEqual(video_i18n.detect_lang(), "en")
+
+        for rtl_code in ("ar", "ur", "fa", "ps", "he", "prs", "fa_AF"):
+            self.assertTrue(video_i18n.is_rtl(rtl_code), f"{rtl_code} must be RTL")
+        for ltr_code in ("en", "fr", "hi", "ms", "id", "uz", "tk"):
+            self.assertFalse(video_i18n.is_rtl(ltr_code), f"{ltr_code} must be LTR")
 
     def test_mpv_engine_mock_commands_and_properties(self):
         fake = _FakeMpvLib()
