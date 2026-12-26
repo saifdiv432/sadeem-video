@@ -962,7 +962,9 @@ class TestSadeemVideo(unittest.TestCase):
 
     def test_wayland_rtl_outer_window_direction_isolation(self):
         orig_dir = Gtk.Widget.get_default_direction()
+        orig_lang = video_app.i18n.LANG
         try:
+            video_app.i18n.LANG = "ar"
             Gtk.Widget.set_default_direction(Gtk.TextDirection.RTL)
             fake = _FakeMpvLib()
             eng = mpv_engine.MpvEngine(libmpv=fake)
@@ -971,6 +973,7 @@ class TestSadeemVideo(unittest.TestCase):
             app.set_application_id("org.sadeem.Video.TestRtlIso")
             app.set_flags(Gio.ApplicationFlags.NON_UNIQUE | Gio.ApplicationFlags.HANDLES_OPEN)
             app.register(None)
+            Gtk.Widget.set_default_direction(Gtk.TextDirection.RTL)
 
             win = video_app.SadeemVideoWindow(app=app, engine=eng, state_store=store)
             try:
@@ -996,6 +999,7 @@ class TestSadeemVideo(unittest.TestCase):
                 win.shutdown()
                 win.destroy()
         finally:
+            video_app.i18n.LANG = orig_lang
             Gtk.Widget.set_default_direction(orig_dir)
 
 
