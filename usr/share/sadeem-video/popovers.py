@@ -1806,6 +1806,10 @@ def build_bottom_dock(win) -> Gtk.Widget:
     win.next_btn.connect("clicked", lambda *_: win.play_next())
     win.transport_box.append(win.next_btn)
 
+    for _tb in (win.prev_btn, win.skip_back_btn, win.skip_fwd_btn, win.next_btn):
+        if _tb.get_child() is not None:
+            _tb.get_child().set_direction(Gtk.TextDirection.LTR)
+
     controls.set_center_widget(win.transport_box)
 
     tools_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
