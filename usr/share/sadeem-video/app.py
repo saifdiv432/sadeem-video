@@ -333,7 +333,8 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         self.bottom_revealer.set_transition_duration(220)
         self.bottom_revealer.set_halign(Gtk.Align.FILL)
         self.bottom_revealer.set_valign(Gtk.Align.END)
-        self.bottom_revealer.set_reveal_child(True)
+        self.bottom_revealer.set_reveal_child(False)
+        self.bottom_revealer.set_can_target(False)
         self.bottom_clamp = Adw.Clamp()
         self.bottom_clamp.set_maximum_size(760)
         self.bottom_clamp.set_tightening_threshold(560)
@@ -759,6 +760,8 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         self._ab_point_a = None
         self._ab_point_b = None
         self.welcome_box.set_visible(False)
+        self.bottom_revealer.set_reveal_child(True)
+        self.bottom_revealer.set_can_target(True)
         self.edit_btn.set_sensitive(True)
         self.state_store.record_recent(path)
 
@@ -784,6 +787,8 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         self._ab_point_a = None
         self._ab_point_b = None
         self.welcome_box.set_visible(False)
+        self.bottom_revealer.set_reveal_child(True)
+        self.bottom_revealer.set_can_target(True)
         self.edit_btn.set_sensitive(False)
         self.state_store.record_recent(clean)
 
@@ -812,6 +817,8 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         self.set_title(t("app_title"))
         self._refresh_welcome_recent()
         self.welcome_box.set_visible(True)
+        self.bottom_revealer.set_reveal_child(False)
+        self.bottom_revealer.set_can_target(False)
         self.mpris_service.emit_properties_changed(("PlaybackStatus", "Metadata", "CanPlay", "CanPause", "CanSeek"))
 
     def _start_playback(self, path: str) -> None:
@@ -1619,6 +1626,16 @@ class SadeemVideoWindow(Adw.ApplicationWindow):
         if hasattr(self, "get_visible_dialog") and self.get_visible_dialog() is not None:
             return self.get_visible_dialog()
         return popovers.present_adw_dialog(self, t("shortcuts_title"), self.build_shortcuts_page(), width=500, height=560)
+
+    def show_about_dialog(self):
+        dlg = Adw.AboutDialog(
+            application_name=t("app_title"),
+            application_icon="sadeem-video",
+            version="1.0.7",
+            developer_name="Sadeem OS",
+            website="https://github.com/saifdiv432/sadeem-video",
+        )
+        dlg.present(self)
 
     # -----------------------------------------------------------------------
     # Keyboard Shortcut Router

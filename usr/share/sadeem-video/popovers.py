@@ -101,15 +101,15 @@ menubutton.sadeem-hud-btn > button:disabled {
 }
 
 .sadeem-play-btn {
-    background-color: #7a1c33;
-    color: #ffffff;
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
     border-radius: 999px;
     min-width: 38px;
     min-height: 38px;
     padding: 0;
 }
 .sadeem-play-btn:hover {
-    background-color: #93233e;
+    background-color: shade(@accent_bg_color, 1.12);
 }
 
 .sadeem-video-title {
@@ -134,7 +134,7 @@ menubutton.sadeem-hud-btn > button:disabled {
 }
 .sadeem-seek-scale highlight {
     border-radius: 999px;
-    background-color: #7a1c33;
+    background-color: @accent_bg_color;
 }
 .sadeem-seek-scale slider {
     min-width: 14px;
@@ -271,7 +271,7 @@ menubutton.sadeem-hud-btn > button:disabled {
 .sadeem-recent-progress progress {
     min-height: 3px;
     border-radius: 999px;
-    background-color: #7a1c33;
+    background-color: @accent_bg_color;
 }
 """
 
@@ -954,6 +954,13 @@ def build_settings_popover(win) -> Gtk.Popover:
     )
     main_page.append(sc_btn)
 
+    about_btn, _ = build_action_row(
+        "help-about-symbolic",
+        t("app_title"),
+        lambda: (win.settings_popover.popdown(), win.show_about_dialog()),
+    )
+    main_page.append(about_btn)
+
     sep2 = Gtk.Separator()
     sep2.set_margin_top(2)
     sep2.set_margin_bottom(2)
@@ -1226,11 +1233,6 @@ def build_welcome_overlay(win) -> Gtk.Widget:
     win.open_url_welcome_btn.connect("clicked", lambda *_: win.prompt_open_url())
     btn_row.append(win.open_url_welcome_btn)
     box.append(btn_row)
-
-    hint = Gtk.Label(label=t("drop_hint"))
-    hint.add_css_class("caption")
-    hint.add_css_class("dim-label")
-    box.append(hint)
 
     win.recent_section_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
     win.recent_section_box.set_margin_top(6)
